@@ -1,0 +1,69 @@
+import type { Expr } from "../core/expr.ts";
+import type { LocalizedText } from "../core/locale.ts";
+import type { FieldDef, FieldMap } from "../core/types.ts";
+
+/**
+ * Data Transfer Object (DTO) definitions.
+ *
+ * DTOs explicitly decouple API contracts and UI shapes from persistence models.
+ * Two authoring styles are supported:
+ * 1. Projected DTOs: derived from an Entity via pick/omit + relation includes + computed fields.
+ * 2. Standalone DTOs: arbitrary structured payloads (command inputs, dashboard stats, webhook bodies).
+ */
+
+export type DtoDirection = "read" | "write" | "bidirectional";
+
+export interface RelationIncludeDef {
+  /** Target DTO name used to serialize the included relation. */
+  readonly dto: string;
+  /** Optional limit for collection includes to prevent unbounded payloads. */
+  readonly maxItems?: number;
+}
+
+export interface ComputedDtoFieldDef {
+  readonly field: FieldDef;
+  readonly expr: Expr<unknown>;
+}
+
+export interface ProjectedDtoDef {
+  readonly kind: "projectedDto";
+  readonly sourceEntity: string;
+  readonly direction: DtoDirection;
+  readonly description?: LocalizedText;
+  /** Explicit allowlist of entity fields. Mutually exclusive with `omit`. */
+  readonly pick?: readonly string[];
+  /** Explicit denylist of entity fields. Mutually exclusive with `pick`. */
+  readonly omit?: readonly string[];
+  /** Include standard entity metadata fields (id, version, timestamps, status). */
+  readonly includeMeta?: boolean | readonly ("id" | "version" | "status" | "ownerId" | "position" | "timestamps" | "archived")[];
+  /** Rename entity fields on the wire (`{ entityField: "wireName" }`). */
+  readonly rename?: Readonly<Record<string, string>>;
+  /** Nested relation projections keyed by relation name on `sourceEntity`. */
+  readonly include?: Readonly<Record<string, RelationIncludeDef>>;
+  /** Additional computed or aggregated read-only fields. */
+  readonly computed?: Readonly<Record<string, ComputedDtoFieldDef>>;
+  /** Extra fields not stored directly on the entity (e.g., `reason` on an update DTO). */
+  readonly extraFields?: FieldMap;
+  /** Whether optimistic concurrency `version` must be supplied on writes. */
+  readonly requireVersion?: boolean;
+}
+
+export interface StandaloneDtoDef<TFields extends FieldMap = FieldMap> {
+  readonly kind: "standaloneDto";
+  readonly direction: DtoDirection;
+  readonly description?: LocalizedText;
+  readonly fields: TFields;
+}
+
+export type DtoDef = ProjectedDtoDef | StandaloneDtoDef;
+
+export const dto = {
+  fromEntity(spec: Omit<ProjectedDtoDef, "kind">): ProjectedDtoDef {
+    return { kind: "projectedDto", ...spec };
+  },
+  define<const TFields extends FieldMap>(
+    spec: Omit<StandaloneDtoDef<TFields>, "kind">,
+  ): StandaloneDtoDef<TFields> {
+    return { kind: "standaloneDto", ...spec };
+  },
+} as const;

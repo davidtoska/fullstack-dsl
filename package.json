@@ -1,0 +1,18 @@
+{
+  "name": "fullstack-dsl",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Implementation-agnostic TypeScript DSL and canonical IR for defining production-ready fullstack applications.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "example": "node src/examples/invoicing/verify.ts",
+    "test": "node --test tests/dsl.test.ts",
+    "check": "npm run typecheck && npm test && npm run example"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
