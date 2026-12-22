@@ -1,0 +1,7 @@
+{{define "content"}}
+<section class="notice">
+  <p class="status">{{.Status}}</p>
+  <h1>{{.Message}}</h1>
+  {{if not .Barred}}<p><a class="btn" href="{{.Base}}/">{{t "error.back"}}</a></p>{{end}}
+</section>
+{{end}}

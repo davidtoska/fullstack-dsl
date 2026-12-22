@@ -1,0 +1,9 @@
+{{define "content"}}
+<section class="card">
+  <h1>{{.App.Name}}</h1>
+  <p class="lead">{{t "clients.lead"}}</p>
+  {{range .Choices}}
+  <p><a class="btn wide" href="{{.Href}}">{{.Name}}</a>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}</p>
+  {{end}}
+</section>
+{{end}}

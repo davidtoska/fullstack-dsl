@@ -1,0 +1,15 @@
+{{define "content"}}
+<section class="card">
+  <h1>{{t "signup.title"}}</h1>
+  <p class="lead">{{t "signup.lead"}}</p>
+  {{template "errors" .}}
+  <form method="post" action="{{.Base}}/signup" class="stack">
+    {{template "field" .F.workspace}}
+    {{template "field" .F.name}}
+    {{template "field" .F.email}}
+    {{template "field" .F.password}}
+    <button class="btn primary wide">{{t "signup.submit"}}</button>
+  </form>
+  <p class="alt">{{t "signup.haveAccount"}} <a href="{{.Base}}/login">{{t "login.submit"}}</a></p>
+</section>
+{{end}}

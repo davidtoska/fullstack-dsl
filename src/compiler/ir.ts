@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Diagnostic } from "../core/diagnostics.ts";
-import type { AppSpec } from "../schema/app.ts";
+import type { AppSpec } from "../dsl/level-1-spec/app.ts";
+import { attachAuthoringLayer, authoringLayerOf } from "../core/origins.ts";
+import { resolveModel, type ResolvedModel } from "./resolve.ts";
 import { validateApp } from "./validate.ts";
 
 /**
@@ -14,9 +16,19 @@ import { validateApp } from "./validate.ts";
  * ONLY `AppIR`—never the authoring TypeScript source directly.
  */
 
+export const IR_VERSION = "0.2.0";
+
 export interface AppIR {
-  readonly irVersion: "0.1.0";
+  /**
+   * Version of the IR document layout.
+   * - 0.1.0: normalized `spec` only.
+   * - 0.2.0: adds `resolved` (trait fields, DTO wire shapes, expanded actions, effective access rules).
+   */
+  readonly irVersion: typeof IR_VERSION;
+  /** SHA-256 of the canonical `spec`; `resolved` is derived from it deterministically. */
   readonly contentHash: string;
+  /** Implications of the spec spelled out once, so every generator agrees on them. */
+  readonly resolved: ResolvedModel;
   readonly spec: {
     readonly dslVersion: "0.1.0";
     readonly app: AppSpec["app"];
@@ -101,13 +113,15 @@ export function compileToIR(spec: AppSpec): CompileResult {
   const canonical = stableStringify(normalizedSpec);
   const contentHash = createHash("sha256").update(canonical).digest("hex");
 
-  return {
-    ok: true,
-    ir: {
-      irVersion: "0.1.0",
-      contentHash,
-      spec: normalizedSpec,
-    },
-    warnings: validation.warnings,
+  const ir: AppIR = {
+    irVersion: IR_VERSION,
+    contentHash,
+    resolved: resolveModel(normalizedSpec),
+    spec: normalizedSpec,
   };
+  // Kept beside the IR, not in it, so that what a generator reports can be traced to what the author wrote.
+  const layer = authoringLayerOf(spec);
+  if (layer !== undefined) attachAuthoringLayer(ir, layer);
+
+  return { ok: true, ir, warnings: validation.warnings };
 }

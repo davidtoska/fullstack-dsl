@@ -99,6 +99,8 @@ const Customer = defineEntity({
       detailOnly: true,
       label: { en: "Internal notes", nb: "Interne notater" },
     }),
+    // Stamped from the creating actor's team by the server; decides the "team" row scope.
+    teamId: f.field(t.uuid(), { readOnly: true, filterable: true, label: { en: "Team", nb: "Team" } }),
   },
   relations: {
     invoices: {
@@ -194,6 +196,8 @@ const Invoice = defineEntity({
     }),
     paidAt: f.datetime({ nullable: true, readOnly: true, label: { en: "Paid at", nb: "Betalt" } }),
     notes: f.text({ maxLength: 4_000, detailOnly: true, label: { en: "Notes", nb: "Notater" } }),
+    // Stamped from the creating actor's team by the server; decides the "team" row scope.
+    teamId: f.field(t.uuid(), { readOnly: true, filterable: true, label: { en: "Team", nb: "Team" } }),
   },
   relations: {
     customer: {
@@ -562,6 +566,10 @@ export const invoicingApp = defineApp({
     tenancy: {
       mode: "databasePerTenant",
       allowSelfServiceSignup: true,
+      limits: {
+        maxUsers: { counts: "users" },
+        maxInvoicesPerMonth: { counts: "rows", entity: "Invoice", per: "month", label: { en: "invoices", nb: "fakturaer" } },
+      },
       plans: [
         {
           key: "starter",
@@ -626,12 +634,12 @@ export const invoicingApp = defineApp({
       {
         entity: "Customer",
         operations: ["read", "update"],
-        scopeMapping: { ownerField: "ownerId", tenantField: "tenantId" },
+        scopeMapping: { ownerField: "ownerId", teamField: "teamId", tenantField: "tenantId" },
       },
       {
         entity: "Invoice",
         operations: ["read", "update", "transition"],
-        scopeMapping: { ownerField: "ownerId", tenantField: "tenantId" },
+        scopeMapping: { ownerField: "ownerId", teamField: "teamId", tenantField: "tenantId" },
       },
     ],
     passwordPolicy: { minLength: 12, requireMfa: false },
@@ -727,6 +735,8 @@ export const invoicingApp = defineApp({
     dashboardStats: op.query({
       description: { en: "Aggregated KPI summary for the active tenant." },
       auth: { kind: "permission", permission: "invoice.read" },
+      // Aggregates invoices, so the caller's row scope on invoices bounds what is counted.
+      entity: "Invoice",
       outputDto: "DashboardStats",
       cardinality: "one",
       cacheTtlSeconds: 30,
@@ -976,6 +986,10 @@ export const invoicingApp = defineApp({
               { field: "creditLimit", presentation: "currency", span: "half" },
               { field: "notes", presentation: "multiline", span: "full" },
             ],
+          },
+          {
+            title: { en: "Billing address", nb: "Fakturaadresse" },
+            fields: [{ field: "billingAddress", span: "full" }],
           },
         ],
       }),

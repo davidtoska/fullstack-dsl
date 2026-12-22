@@ -1,43 +1,35 @@
-import {
-  compileToIR,
-  formatDiagnostics,
-  runGenerators,
-  stableStringify,
-  type AppIR,
-  type TargetGenerator,
-} from "../../index.ts";
+import { compileToIR, formatDiagnostics, resolveText, runGenerators, type AppIR, type TargetGenerator } from "../../index.ts";
+import { irGenerator, openApiGenerator, sqliteGenerator } from "../../generators/index.ts";
 import { invoicingApp } from "./app.ts";
 
 /**
- * Minimal neutral generator demonstrating the `TargetGenerator` plugin contract:
- * emits the canonical IR JSON and a Markdown architecture manifest.
+ * Compiles the reference specification and runs every built-in generator plus
+ * one inline generator, to show how small a `TargetGenerator` plugin can be.
+ *
+ * Nothing is written to disk here; use `npm run generate:example` for that.
  */
-const irManifestGenerator: TargetGenerator = {
-  id: "ir-manifest",
+const manifestGenerator: TargetGenerator = {
+  id: "manifest",
   layer: "docs",
-  description: "Emits canonical JSON IR and an implementation-agnostic summary manifest.",
+  description: "Emits an implementation-agnostic summary of the application.",
   generate(ir: AppIR) {
-    const { spec } = ir;
+    const { spec, resolved } = ir;
+    const list = (names: readonly string[]): string => `(${names.length}): ${names.join(", ")}`;
     const summary = [
-      `# ${typeof spec.app.name === "string" ? spec.app.name : spec.app.name["en"] ?? spec.app.id}`,
+      `# ${resolveText(spec.app.name, spec.i18n.defaultLocale)}`,
       "",
       `- IR Version: \`${ir.irVersion}\``,
       `- Content Hash: \`${ir.contentHash.slice(0, 16)}\``,
       `- Tenancy: \`${spec.security.tenancy.mode}\``,
-      `- Entities (${Object.keys(spec.entities).length}): ${Object.keys(spec.entities).join(", ")}`,
-      `- DTOs (${Object.keys(spec.dtos).length}): ${Object.keys(spec.dtos).join(", ")}`,
-      `- Operations (${Object.keys(spec.operations).length}): ${Object.keys(spec.operations).join(", ")}`,
-      `- State Machines (${Object.keys(spec.stateMachines).length}): ${Object.keys(spec.stateMachines).join(", ")}`,
-      `- Views (${Object.keys(spec.ui.views).length}): ${Object.keys(spec.ui.views).join(", ")}`,
+      `- Entities ${list(Object.keys(spec.entities))}`,
+      `- DTOs ${list(Object.keys(spec.dtos))}`,
+      `- Operations ${list(Object.keys(spec.operations))}`,
+      `- Actions ${list(resolved.actions.map((a) => a.id))}`,
+      `- State Machines ${list(Object.keys(spec.stateMachines))}`,
+      `- Views ${list(Object.keys(spec.ui.views))}`,
       "",
     ].join("\n");
-
-    return {
-      files: [
-        { path: "ir/app.ir.json", content: `${stableStringify(ir, 2)}\n`, mode: "overwrite" },
-        { path: "docs/MANIFEST.md", content: summary, mode: "overwrite" },
-      ],
-    };
+    return { files: [{ path: "docs/MANIFEST.md", content: summary, mode: "overwrite" }] };
   },
 };
 
@@ -52,10 +44,23 @@ if (result.warnings.length > 0) {
   console.warn("Warnings:\n" + formatDiagnostics(result.warnings) + "\n");
 }
 
-const bundle = runGenerators(result.ir, [{ generator: irManifestGenerator }]);
+const bundle = runGenerators(result.ir, [
+  { generator: irGenerator },
+  { generator: sqliteGenerator },
+  { generator: openApiGenerator },
+  { generator: manifestGenerator },
+]);
+
 console.log(`Compiled "${result.ir.spec.app.id}" successfully.`);
 console.log(`IR hash: ${result.ir.contentHash}`);
+console.log(`Resolved ${result.ir.resolved.actions.length} action(s) from ${Object.keys(result.ir.spec.operations).length} operation(s).`);
 console.log(`Emitted ${bundle.files.length} virtual file(s):`);
 for (const file of bundle.files) {
   console.log(`  - ${file.path} (${file.content.length} bytes, mode=${file.mode})`);
+}
+if (bundle.diagnostics.length > 0) {
+  console.log(`\nGenerator notes:\n${formatDiagnostics(bundle.diagnostics)}`);
+}
+if (bundle.diagnostics.some((d) => d.severity === "error")) {
+  process.exit(1);
 }

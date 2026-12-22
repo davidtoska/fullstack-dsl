@@ -1,9 +1,15 @@
 import { error, warning, type Diagnostic } from "../core/diagnostics.ts";
+import { closestMatch } from "../core/naming.ts";
 import type { FieldDef, FieldMap, TypeDescriptor } from "../core/types.ts";
-import type { AuthRequirement } from "../schema/api.ts";
-import type { AppSpec } from "../schema/app.ts";
-import type { EffectStep } from "../schema/logic.ts";
-import type { ActionTarget, ActionTriggerDef } from "../schema/view.ts";
+import type { AuthRequirement } from "../dsl/level-1-spec/api.ts";
+import type { AppSpec } from "../dsl/level-1-spec/app.ts";
+import type { EffectStep } from "../dsl/level-1-spec/logic.ts";
+import type { ActionTarget, ActionTriggerDef } from "../dsl/level-1-spec/view.ts";
+import { authoringLayerOf, relocateDiagnostics } from "../core/origins.ts";
+import { findField, resolveDtos, resolveEntities } from "./resolve.ts";
+import { checkSecurity } from "./validate-security.ts";
+import { checkSemantics } from "./validate-semantics.ts";
+import { checkValues } from "./validate-values.ts";
 
 /**
  * Fullstack semantic validator.
@@ -11,22 +17,13 @@ import type { ActionTarget, ActionTriggerDef } from "../schema/view.ts";
  * Verifies cross-layer referential integrity, security invariants, state
  * machine reachability, DTO projection safety, and UI bindings before any
  * target generator runs.
+ *
+ * Runs in two passes: this module checks that every name resolves to a
+ * definition; `validate-semantics.ts` then checks that the definitions fit
+ * together (expression scopes, wire shapes, payloads, view bindings).
  */
 
-const META_FIELDS = new Set([
-  "id",
-  "version",
-  "status",
-  "ownerId",
-  "tenantId",
-  "position",
-  "createdAt",
-  "createdBy",
-  "updatedAt",
-  "updatedBy",
-  "archivedAt",
-  "archivedBy",
-]);
+const DECIMAL_LITERAL = /^-?\d+(\.\d+)?$/;
 
 export interface ValidationResult {
   readonly valid: boolean;
@@ -52,6 +49,17 @@ export function validateApp(spec: AppSpec): ValidationResult {
   const schedules = spec.async?.schedules ?? {};
   const emailTemplates = spec.async?.emailTemplates ?? {};
 
+  // Fields an entity actually has: declared ones plus those its primary key and traits provide.
+  const resolvedEntities = resolveEntities(spec);
+  const hasField = (entityName: string, fieldName: string): boolean =>
+    findField(resolvedEntities[entityName], fieldName) !== undefined;
+
+  /** What can be invalidated: every operation by its own name, and the tags queries are cached under. */
+  const cacheTags = new Set<string>(Object.keys(spec.operations));
+  for (const operation of Object.values(spec.operations)) {
+    if (operation.kind === "query") for (const tag of operation.cacheTags ?? []) cacheTags.add(tag);
+  }
+
   const checkType = (type: TypeDescriptor, path: string): void => {
     switch (type.kind) {
       case "string":
@@ -76,6 +84,11 @@ export function validateApp(spec: AppSpec): ValidationResult {
           diagnostics.push(
             error("DECIMAL_INVALID", path, `Invalid decimal(precision=${type.precision}, scale=${type.scale}).`),
           );
+        }
+        for (const bound of [type.min, type.max]) {
+          if (bound !== undefined && !DECIMAL_LITERAL.test(bound)) {
+            diagnostics.push(error("DECIMAL_INVALID", path, `Decimal bound "${bound}" is not a decimal literal such as "0.00".`));
+          }
         }
         break;
       case "money":
@@ -140,8 +153,12 @@ export function validateApp(spec: AppSpec): ValidationResult {
     }
   };
 
-  const checkPermissionRef = (perm: string | undefined, path: string): void => {
-    if (perm !== undefined && perm !== "*" && !permissions[perm]) {
+  /** Permissions that guard something, as opposed to merely being granted to a role. */
+  const usedPermissions = new Set<string>();
+  const checkPermissionRef = (perm: string | undefined, path: string, use: "guards" | "grants" = "guards"): void => {
+    if (perm === undefined) return;
+    if (use === "guards") usedPermissions.add(perm);
+    if (perm !== "*" && !permissions[perm]) {
       diagnostics.push(error("UNKNOWN_PERMISSION", path, `Unknown permission "${perm}".`));
     }
   };
@@ -289,13 +306,13 @@ export function validateApp(spec: AppSpec): ValidationResult {
     checkFieldMap(entity.fields, `${ePath}.fields`);
 
     const traits = new Set(entity.traits ?? []);
-    if (isMultiTenant && !traits.has("tenantScoped")) {
+    if (isMultiTenant && !traits.has("tenantScoped") && !traits.has("sharedAcrossTenants")) {
       diagnostics.push(
         warning(
           "ENTITY_NOT_TENANT_SCOPED",
           ePath,
           `Entity "${entityName}" is not marked "tenantScoped" in a multi-tenant application.`,
-          'Add "tenantScoped" to traits unless this entity is intentionally shared globally.',
+          'Add "tenantScoped" to its traits, or "sharedAcrossTenants" if every tenant is meant to see the same rows.',
         ),
       );
     }
@@ -356,11 +373,27 @@ export function validateApp(spec: AppSpec): ValidationResult {
         diagnostics.push(error("UNKNOWN_ENTITY", rPath, `Relation targets unknown entity "${rel.target}".`));
         continue;
       }
+      /** A key on a join entity must point at the entity the relation says it does. */
+      const checkPointsAt = (holder: string, key: string, pointsAt: string, keyPath: string): void => {
+        const type = entities[holder]?.fields[key]?.type;
+        if (type === undefined) return;
+        if (type.kind !== "ref" || type.entity !== pointsAt) {
+          diagnostics.push(
+            error(
+              "FOREIGN_KEY_NOT_A_REFERENCE",
+              keyPath,
+              `Relation "${relName}" uses "${holder}.${key}" as a key, but that field is not a reference to "${pointsAt}".`,
+              `Declare it as f.ref("${pointsAt}").`,
+            ),
+          );
+        }
+      };
       if (rel.kind === "belongsTo" && !entity.fields[rel.foreignKey]) {
         diagnostics.push(
           error("UNKNOWN_FOREIGN_KEY", rPath, `belongsTo foreignKey "${rel.foreignKey}" does not exist on "${entityName}".`),
         );
       }
+
       if ((rel.kind === "hasMany" || rel.kind === "hasOne") && !targetEntity.fields[rel.foreignKey]) {
         diagnostics.push(
           error(
@@ -375,7 +408,55 @@ export function validateApp(spec: AppSpec): ValidationResult {
           diagnostics.push(error("MISSING_JOIN_ENTITY", rPath, `manyToMany relation "${relName}" requires "through".`));
         } else if (!entities[rel.through]) {
           diagnostics.push(error("UNKNOWN_ENTITY", rPath, `manyToMany join entity "${rel.through}" does not exist.`));
+        } else {
+          // Both ends of the join: one key back to this entity, one on to the target.
+          const joinFields = entities[rel.through]?.fields ?? {};
+          if (!joinFields[rel.foreignKey]) {
+            diagnostics.push(
+              error(
+                "UNKNOWN_FOREIGN_KEY",
+                `${rPath}.foreignKey`,
+                `manyToMany foreignKey "${rel.foreignKey}" does not exist on join entity "${rel.through}".`,
+                'It is the field on the join entity that points back at this entity.',
+              ),
+            );
+          } else {
+            checkPointsAt(rel.through, rel.foreignKey, entityName, `${rPath}.foreignKey`);
+          }
+          if (rel.targetKey !== undefined) {
+            if (!joinFields[rel.targetKey]) {
+              diagnostics.push(
+                error("UNKNOWN_FOREIGN_KEY", `${rPath}.targetKey`, `manyToMany targetKey "${rel.targetKey}" does not exist on join entity "${rel.through}".`),
+              );
+            } else {
+              checkPointsAt(rel.through, rel.targetKey, rel.target, `${rPath}.targetKey`);
+            }
+          } else {
+            const candidates = Object.entries(joinFields)
+              .filter(([name, def]) => name !== rel.foreignKey && def.type.kind === "ref" && def.type.entity === rel.target)
+              .map(([name]) => name);
+            if (candidates.length !== 1) {
+              diagnostics.push(
+                error(
+                  "MANY_TO_MANY_TARGET_KEY",
+                  rPath,
+                  candidates.length === 0
+                    ? `Join entity "${rel.through}" has no reference to "${rel.target}" for relation "${relName}" to follow.`
+                    : `Join entity "${rel.through}" references "${rel.target}" more than once (${candidates.join(", ")}); relation "${relName}" cannot tell which to follow.`,
+                  candidates.length === 0 ? `Add a field f.ref("${rel.target}") to "${rel.through}".` : "Name the one to follow with targetKey.",
+                ),
+              );
+            }
+          }
         }
+      } else if (rel.through !== undefined || rel.targetKey !== undefined) {
+        diagnostics.push(
+          error(
+            "RELATION_CONFLICT",
+            rPath,
+            `"${rel.through !== undefined ? "through" : "targetKey"}" belongs to a manyToMany relation, but "${relName}" is ${rel.kind}.`,
+          ),
+        );
       }
       if (rel.inverse && !targetEntity.relations?.[rel.inverse]) {
         diagnostics.push(
@@ -387,7 +468,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     // Indexes & full-text
     entity.indexes?.forEach((idx, i) => {
       for (const fName of idx.fields) {
-        if (!entity.fields[fName] && !META_FIELDS.has(fName)) {
+        if (!hasField(entityName, fName)) {
           diagnostics.push(
             error("UNKNOWN_FIELD", `${ePath}.indexes[${i}]`, `Index references unknown field "${fName}".`),
           );
@@ -434,7 +515,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
 
     const checkEntityFields = (list: readonly string[] | undefined, prop: string): void => {
       for (const fName of list ?? []) {
-        if (!sourceEntity.fields[fName] && !META_FIELDS.has(fName)) {
+        if (!hasField(dtoDef.sourceEntity, fName)) {
           diagnostics.push(
             error("UNKNOWN_FIELD", `${dPath}.${prop}`, `Field "${fName}" does not exist on entity "${dtoDef.sourceEntity}".`),
           );
@@ -446,7 +527,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     checkEntityFields(dtoDef.omit, "omit");
 
     for (const origField of Object.keys(dtoDef.rename ?? {})) {
-      if (!sourceEntity.fields[origField] && !META_FIELDS.has(origField)) {
+      if (!hasField(dtoDef.sourceEntity, origField)) {
         diagnostics.push(
           error("UNKNOWN_FIELD", `${dPath}.rename`, `Renamed field "${origField}" does not exist on "${dtoDef.sourceEntity}".`),
         );
@@ -554,7 +635,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
   }
   for (const [roleName, role] of Object.entries(spec.security.roles)) {
     for (const perm of Object.keys(role.grants)) {
-      checkPermissionRef(perm, `security.roles.${roleName}.grants.${perm}`);
+      checkPermissionRef(perm, `security.roles.${roleName}.grants.${perm}`, "grants");
     }
   }
   spec.security.rowPolicies?.forEach((policy, i) => {
@@ -567,7 +648,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     const sm = policy.scopeMapping;
     if (sm) {
       for (const [k, fName] of Object.entries(sm)) {
-        if (fName && !ent.fields[fName] && !META_FIELDS.has(fName)) {
+        if (fName && !hasField(policy.entity, fName)) {
           diagnostics.push(
             error("UNKNOWN_FIELD", `${pPath}.scopeMapping.${k}`, `Scope field "${fName}" does not exist on "${policy.entity}".`),
           );
@@ -575,6 +656,23 @@ export function validateApp(spec: AppSpec): ValidationResult {
       }
     }
   });
+
+  for (const [entityName, fields] of Object.entries(spec.security.fieldAccess ?? {})) {
+    const aPath = `security.fieldAccess.${entityName}`;
+    if (!entities[entityName]) {
+      const suggestion = closestMatch(entityName, Object.keys(entities));
+      diagnostics.push(error("UNKNOWN_ENTITY", aPath, `Field access is given for unknown entity "${entityName}".`, suggestion !== undefined ? `Did you mean "${suggestion}"?` : undefined));
+      continue;
+    }
+    for (const [fieldName, access] of Object.entries(fields)) {
+      if (!hasField(entityName, fieldName)) {
+        const suggestion = closestMatch(fieldName, resolvedEntities[entityName]?.fields.map((f) => f.name) ?? []);
+        diagnostics.push(error("UNKNOWN_FIELD", `${aPath}.${fieldName}`, `"${entityName}" has no field "${fieldName}".`, suggestion !== undefined ? `Did you mean "${suggestion}"?` : undefined));
+      }
+      checkPermissionRef(access.read, `${aPath}.${fieldName}.read`);
+      checkPermissionRef(access.write, `${aPath}.${fieldName}.write`);
+    }
+  }
 
   // 7. Custom Hooks
   for (const [hookName, hook] of Object.entries(hooks)) {
@@ -598,6 +696,19 @@ export function validateApp(spec: AppSpec): ValidationResult {
         break;
       case "command":
         checkAuth(opDef.auth, `${oPath}.auth`);
+        opDef.invalidates?.forEach((tag, index) => {
+          if (!cacheTags.has(tag)) {
+            const suggestion = closestMatch(tag, cacheTags);
+            diagnostics.push(
+              error(
+                "UNKNOWN_CACHE_TAG",
+                `${oPath}.invalidates[${index}]`,
+                `Command invalidates "${tag}", which is neither an operation nor a cache tag of one.`,
+                suggestion !== undefined ? `Did you mean "${suggestion}"?` : undefined,
+              ),
+            );
+          }
+        });
         if (opDef.entity) {
           const ent = entities[opDef.entity];
           if (!ent) {
@@ -630,7 +741,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
         const ent = entities[opDef.entity];
         if (!ent) {
           diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Resource references unknown entity "${opDef.entity}".`));
-        } else if (opDef.defaultSort && !ent.fields[opDef.defaultSort.field] && !META_FIELDS.has(opDef.defaultSort.field)) {
+        } else if (opDef.defaultSort && !hasField(opDef.entity, opDef.defaultSort.field)) {
           diagnostics.push(
             error("UNKNOWN_FIELD", `${oPath}.defaultSort`, `defaultSort field "${opDef.defaultSort.field}" does not exist.`),
           );
@@ -700,6 +811,13 @@ export function validateApp(spec: AppSpec): ValidationResult {
   }
   for (const [tplName, tpl] of Object.entries(emailTemplates)) {
     checkFieldMap(tpl.variables, `async.emailTemplates.${tplName}.variables`);
+  }
+  for (const [portName, port] of Object.entries(spec.async?.externalPorts ?? {})) {
+    for (const [operationName, operation] of Object.entries(port.operations)) {
+      const oPath = `async.externalPorts.${portName}.operations.${operationName}`;
+      checkFieldMap(operation.input, `${oPath}.input`);
+      checkFieldMap(operation.output, `${oPath}.output`);
+    }
   }
 
   // 10. UI (Routes, Navigation, Views)
@@ -815,12 +933,25 @@ export function validateApp(spec: AppSpec): ValidationResult {
     }
   }
 
-  const errors = diagnostics.filter((d) => d.severity === "error");
-  const warnings = diagnostics.filter((d) => d.severity === "warning");
+  // 11. Semantic pass over the resolved model
+  const resolvedDtos = resolveDtos(spec, resolvedEntities);
+  checkSemantics(spec, resolvedEntities, resolvedDtos, (d) => diagnostics.push(d), usedPermissions);
+
+  // 12. Access control and tenancy must be enforceable, not merely well-formed
+  checkSecurity(spec, resolvedEntities, resolvedDtos, usedPermissions, (d) => diagnostics.push(d));
+
+  // 13. Numbers, defaults, patterns and other values that cannot be right
+  checkValues(spec, (d) => diagnostics.push(d));
+
+  // A specification written in a layer above reports its problems where the author wrote them.
+  const layer = authoringLayerOf(spec);
+  const reported = layer !== undefined ? [...layer.diagnostics, ...relocateDiagnostics(diagnostics, layer)] : diagnostics;
+  const errors = reported.filter((d) => d.severity === "error");
+  const warnings = reported.filter((d) => d.severity === "warning");
 
   return {
     valid: errors.length === 0,
-    diagnostics,
+    diagnostics: reported,
     errors,
     warnings,
   };

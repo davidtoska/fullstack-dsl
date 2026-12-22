@@ -1,0 +1,166 @@
+{{define "layout"}}<!doctype html>
+<html lang="{{.App.Locale}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · {{.App.Name}}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body{{if not .Actor}} class="guest"{{end}}>
+{{if .Actor}}
+<header class="topbar">
+  <a class="brand" href="{{.Base}}/">{{.App.Name}}</a>
+  <nav class="nav" aria-label="{{t "nav.main"}}">
+    {{range .Nav}}{{range .Items}}<a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}{{end}}
+  </nav>
+  <div class="account">
+    <span class="who"><strong>{{.Actor.Name}}</strong><small>{{.Actor.TenantName}}{{range .Actor.RoleLabels}} · {{.}}{{end}}</small></span>
+    {{range .Clients}}<a href="{{.Href}}">{{.Label}}</a>{{end}}
+    {{if .Members}}<a href="{{.Base}}/settings/members">{{t "members.title"}}</a>{{end}}
+    <form method="post" action="{{.Base}}/logout"><button class="link">{{t "account.signOut"}}</button></form>
+  </div>
+</header>
+{{end}}
+<main>
+{{with .Flash}}<p class="flash {{.Kind}}" role="status">{{.Text}}</p>{{end}}
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}
+
+{{/* ---- Values -------------------------------------------------------- */}}
+
+{{define "cell"}}{{if .Null}}<span class="none">—</span>{{else if .Href}}<a href="{{.Href}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}
+
+{{define "badge"}}{{if .Null}}<span class="none">—</span>{{else}}<span class="badge {{.Tone}}">{{.Text}}</span>{{end}}{{end}}
+
+{{define "email"}}{{if .Null}}<span class="none">—</span>{{else}}<a href="mailto:{{.Text}}">{{.Text}}</a>{{end}}{{end}}
+
+{{define "prose"}}{{if .Null}}<span class="none">—</span>{{else}}<div class="prose">{{.Text}}</div>{{end}}{{end}}
+
+{{/* ---- Forms --------------------------------------------------------- */}}
+
+{{define "field"}}{{if .}}
+<div class="field{{if .Error}} invalid{{end}}">
+  {{if eq .Widget "checkbox"}}
+  <label class="check"><input type="checkbox" name="{{.Name}}" value="1"{{if .Checked}} checked{{end}}{{if .Disabled}} disabled{{end}}> <span>{{.Label}}</span></label>
+  {{else}}
+  <label for="f-{{.Name}}">{{.Label}}{{if not .Required}} <small>{{t "form.optional"}}</small>{{end}}</label>
+  {{if eq .Widget "textarea"}}
+  <textarea id="f-{{.Name}}" name="{{.Name}}" rows="5"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .MinLength}} minlength="{{.MinLength}}"{{end}}{{if .Disabled}} disabled{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>{{.Value}}</textarea>
+  {{else if eq .Widget "select"}}
+  <select id="f-{{.Name}}" name="{{.Name}}"{{if .Required}} required{{end}}{{if .Disabled}} disabled{{end}}>
+    {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+  </select>
+  {{else if eq .Widget "radio"}}
+  <div class="choices" id="f-{{.Name}}">
+    {{$field := .}}{{range .Options}}{{if .Value}}<label class="check"><input type="radio" name="{{$field.Name}}" value="{{.Value}}"{{if .Selected}} checked{{end}}{{if $field.Required}} required{{end}}{{if $field.Disabled}} disabled{{end}}> <span>{{.Label}}</span></label>{{end}}{{end}}
+  </div>
+  {{else if eq .Widget "money"}}
+  <div class="money">
+    <input id="f-{{.Name}}" type="number" step="0.01" name="{{.Name}}" value="{{.Value}}"{{if .Required}} required{{end}}{{if .Disabled}} disabled{{end}}>
+    {{if .Currencies}}<select name="{{.Name}}.currency" aria-label="{{t "form.currency"}}"{{if .Disabled}} disabled{{end}}>{{range .Currencies}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    {{else}}<span class="unit">{{.Currency}}</span><input type="hidden" name="{{.Name}}.currency" value="{{.Currency}}">{{end}}
+  </div>
+  {{else}}
+  <input id="f-{{.Name}}" type="{{.Type}}" name="{{.Name}}" value="{{.Value}}"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .MinLength}} minlength="{{.MinLength}}"{{end}}{{if .Min}} min="{{.Min}}"{{end}}{{if .Max}} max="{{.Max}}"{{end}}{{if .Step}} step="{{.Step}}"{{end}}{{if .Disabled}} disabled{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>
+  {{end}}
+  {{end}}
+  {{if .Hint}}<p class="hint">{{.Hint}}</p>{{end}}
+  {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+</div>
+{{end}}{{end}}
+
+{{define "errors"}}{{if .Errors}}<div class="flash error" role="alert">{{range .Errors}}<p>{{.}}</p>{{end}}</div>{{end}}{{end}}
+
+{{define "form-buttons"}}
+<div class="buttons">
+  <button class="btn primary">{{t "form.save"}}</button>
+  <a class="btn" href="{{.Cancel}}">{{t "form.cancel"}}</a>
+</div>
+{{end}}
+
+{{/* ---- Lists --------------------------------------------------------- */}}
+
+{{define "toolbar"}}{{if or .Search .Filters .Archivable}}
+<form class="toolbar" method="get">
+  {{range .Keep}}<input type="hidden" name="{{.Label}}" value="{{.Value}}">{{end}}
+  {{if .Archived}}<input type="hidden" name="archived" value="1">{{end}}
+  {{if .Search}}<input type="search" name="q" value="{{.Query}}" placeholder="{{t "list.search"}}" aria-label="{{t "list.search"}}">{{end}}
+  {{range .Filters}}<label class="filter"><span>{{.Label}}</span>
+    <select name="{{.Name}}">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+  </label>{{end}}
+  {{if or .Search .Filters}}<button class="btn">{{t "list.apply"}}</button>{{end}}
+  {{if .Filtered}}<a href="{{.ClearHref}}">{{t "list.clear"}}</a>{{end}}
+  {{if .Archivable}}<a class="push" href="{{.ArchivedHref}}">{{if .Archived}}{{t "list.showActive"}}{{else}}{{t "list.showArchived"}}{{end}}</a>{{end}}
+</form>
+{{end}}{{end}}
+
+{{define "pager"}}{{if or .Prev .Next}}
+<nav class="pager" aria-label="{{t "list.pages"}}">
+  {{if .Prev}}<a class="btn" href="{{.Prev}}">← {{t "list.previous"}}</a>{{end}}
+  {{if .Next}}<a class="btn" href="{{.Next}}">{{t "list.next"}} →</a>{{end}}
+</nav>
+{{end}}{{end}}
+
+{{/* ---- One record ---------------------------------------------------- */}}
+
+{{define "transitions"}}{{range .Transitions}}
+  {{if .Disabled}}
+  <span class="btn disabled" title="{{.Why}}">{{.Label}}</span>
+  {{else if or .Confirm .RequireReason .Inputs}}
+  <details class="confirm">
+    <summary class="btn {{.Tone}}">{{.Label}}</summary>
+    <form method="post" action="{{.Post}}" class="popover">
+      <input type="hidden" name="next" value="{{$.Path}}">
+      {{if .Confirm}}<p>{{.Confirm}}</p>{{end}}
+      {{range .Inputs}}{{template "field" .}}{{end}}
+      {{if .RequireReason}}
+      <div class="field">
+        <label for="reason-{{.Action}}">{{t "form.reason"}}</label>
+        <textarea id="reason-{{.Action}}" name="reason" rows="3" maxlength="1000" required></textarea>
+      </div>
+      {{end}}
+      <button class="btn {{.Tone}}">{{.Label}}</button>
+    </form>
+  </details>
+  {{else}}
+  <form method="post" action="{{.Post}}"><input type="hidden" name="next" value="{{$.Path}}"><button class="btn {{.Tone}}">{{.Label}}</button></form>
+  {{end}}
+{{end}}{{end}}
+
+{{define "record-actions"}}{{if .Record.Any}}
+<section class="record-actions">
+  {{with .Record}}
+  {{if .Archive}}<form method="post" action="{{.Archive}}"><input type="hidden" name="next" value="{{.Next}}"><button class="btn">{{t "record.archive"}}</button></form>{{end}}
+  {{if .Restore}}<form method="post" action="{{.Restore}}"><input type="hidden" name="next" value="{{.Next}}"><button class="btn">{{t "record.restore"}}</button></form>{{end}}
+  {{if .Delete}}
+  <details class="confirm">
+    <summary class="btn danger">{{t "record.delete"}}</summary>
+    <form method="post" action="{{.Delete}}" class="popover">
+      <input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="after" value="{{.After}}">
+      <p>{{t "record.deleteConfirm"}}</p>
+      <button class="btn danger">{{t "record.delete"}}</button>
+    </form>
+  </details>
+  {{end}}
+  {{end}}
+</section>
+{{end}}{{end}}
+
+{{define "history"}}
+<ol class="timeline">
+  {{range .History}}
+  <li>
+    <time>{{.At}}</time>
+    <div>
+      <p><strong>{{.Action}}</strong> <span class="muted">{{.Actor}}</span></p>
+      {{if .Reason}}<p class="reason">{{.Reason}}</p>{{end}}
+      {{range .Changes}}<p class="change">{{.Label}}: <del>{{.From}}</del> → <ins>{{.To}}</ins></p>{{end}}
+    </div>
+  </li>
+  {{else}}
+  <li class="none">{{t "history.empty"}}</li>
+  {{end}}
+</ol>
+{{end}}

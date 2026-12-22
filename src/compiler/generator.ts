@@ -1,5 +1,7 @@
 import type { Diagnostic } from "../core/diagnostics.ts";
 import type { AppIR } from "./ir.ts";
+import type { CompiledSystem } from "./system.ts";
+import { relocateDiagnostics } from "../core/origins.ts";
 
 /**
  * Target-agnostic Code Generator contract.
@@ -35,6 +37,12 @@ export interface TargetGenerator<TOptions extends Record<string, unknown> = Reco
   readonly layer: GeneratorLayer;
   readonly description: string;
   generate(ir: AppIR, options?: TOptions): GeneratorOutput;
+  /**
+   * One server with several clients. `"server"` says the output follows from
+   * the server alone, so any client's IR gives it. Without it, the generator
+   * takes single applications only.
+   */
+  readonly system?: "server" | ((system: CompiledSystem, options?: TOptions) => GeneratorOutput);
 }
 
 export interface GenerationBundle {
@@ -47,19 +55,43 @@ export interface GenerationBundle {
  * Runs one or more target generators against a compiled `AppIR` and detects
  * accidental file path collisions between generators.
  */
-export function runGenerators(
-  ir: AppIR,
-  generators: readonly { readonly generator: TargetGenerator; readonly options?: Record<string, unknown> }[],
-): GenerationBundle {
+export function runGenerators(ir: AppIR, generators: readonly GeneratorRun[]): GenerationBundle {
+  return collect(ir.contentHash, generators, ({ generator, options }) => {
+    const out = generator.generate(ir, options);
+    return { files: out.files, diagnostics: relocateDiagnostics(out.diagnostics ?? [], ir) };
+  });
+}
+
+/** The same for a system. Every file is written once, whatever the number of clients. */
+export function runSystemGenerators(system: CompiledSystem, generators: readonly GeneratorRun[]): GenerationBundle {
+  return collect(system.serverHash, generators, ({ generator, options }) => {
+    if (typeof generator.system === "function") return generator.system(system, options);
+    const [any] = Object.values(system.clients);
+    if (generator.system === "server" && any !== undefined) {
+      const out = generator.generate(any.ir, options);
+      return { files: out.files, diagnostics: relocateDiagnostics(out.diagnostics ?? [], any.ir) };
+    }
+    return {
+      files: [],
+      diagnostics: [{ severity: "error", code: "GENERATOR_WITHOUT_SYSTEMS", path: "clients", message: `Generator "${generator.id}" takes a single application, not one server with several clients.` }],
+    };
+  });
+}
+
+export interface GeneratorRun {
+  readonly generator: TargetGenerator;
+  readonly options?: Record<string, unknown>;
+}
+
+function collect(contentHash: string, generators: readonly GeneratorRun[], run: (generator: GeneratorRun) => GeneratorOutput): GenerationBundle {
   const files: GeneratedFile[] = [];
   const diagnostics: Diagnostic[] = [];
   const owners = new Map<string, string>();
 
-  for (const { generator, options } of generators) {
-    const out = generator.generate(ir, options);
-    if (out.diagnostics) {
-      diagnostics.push(...out.diagnostics);
-    }
+  for (const entry of generators) {
+    const { generator } = entry;
+    const out = run(entry);
+    diagnostics.push(...(out.diagnostics ?? []));
     for (const file of out.files) {
       const prevOwner = owners.get(file.path);
       if (prevOwner !== undefined) {
@@ -77,7 +109,7 @@ export function runGenerators(
   }
 
   return {
-    contentHash: ir.contentHash,
+    contentHash,
     files,
     diagnostics,
   };

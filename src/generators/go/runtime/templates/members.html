@@ -1,0 +1,51 @@
+{{define "content"}}
+<header class="page-head">
+  <div>
+    <h1>{{t "members.title"}}</h1>
+    <p class="muted">{{.Actor.TenantName}}{{if .Plan}} · {{.Plan}}{{end}}{{if .Limit}} · {{t "members.seats" .Count .Limit}}{{end}}</p>
+  </div>
+</header>
+
+<div class="table-wrap">
+<table class="grid">
+  <thead><tr><th>{{t "account.name"}}</th><th>{{t "account.email"}}</th><th>{{t "members.role"}}</th>{{if .HasTeams}}<th>{{t "members.team"}}</th>{{end}}<th>{{t "members.access"}}</th><th></th></tr></thead>
+  <tbody>
+  {{range .Members}}
+  <tr{{if .Disabled}} class="archived"{{end}}>
+    <td>{{.Name}}{{if .Self}} <span class="badge neutral">{{t "members.you"}}</span>{{end}}</td>
+    <td>{{.Email}}</td>
+    {{if .Self}}
+    <td>{{range .Roles}}{{if .Selected}}{{.Label}}{{end}}{{end}}</td>
+    {{if $.HasTeams}}<td>{{range .Teams}}{{if .Selected}}{{.Label}}{{end}}{{end}}</td>{{end}}
+    <td>{{t "members.active"}}</td><td></td>
+    {{else}}
+    <td><select form="m-{{.ID}}" name="role" aria-label="{{t "members.role"}}">{{range .Roles}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>
+    {{if $.HasTeams}}<td><select form="m-{{.ID}}" name="team" aria-label="{{t "members.team"}}">{{range .Teams}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>{{end}}
+    <td><label class="check"><input form="m-{{.ID}}" type="checkbox" name="disabled" value="1"{{if .Disabled}} checked{{end}}> <span>{{t "members.blocked"}}</span></label></td>
+    <td class="end"><form id="m-{{.ID}}" method="post" action="{{.Post}}"><button class="btn">{{t "form.save"}}</button></form></td>
+    {{end}}
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+
+<section class="panel">
+  <h2>{{t "members.add"}}</h2>
+  {{template "errors" .}}
+  {{if .Full}}
+  <p class="muted">{{t "members.full" .Limit .Plan}}</p>
+  {{else}}
+  <form method="post" action="{{.Base}}/settings/members">
+    <div class="form-grid">
+      <div class="half">{{template "field" .F.name}}</div>
+      <div class="half">{{template "field" .F.email}}</div>
+      <div class="half">{{template "field" .F.role}}</div>
+      {{if .HasTeams}}<div class="half">{{template "field" .F.team}}</div>{{end}}
+      <div class="half">{{template "field" .F.password}}</div>
+    </div>
+    <div class="buttons"><button class="btn primary">{{t "members.add"}}</button></div>
+  </form>
+  {{end}}
+</section>
+{{end}}

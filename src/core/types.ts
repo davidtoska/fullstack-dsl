@@ -47,6 +47,12 @@ export interface StringType {
   readonly maxLength?: number;
   readonly pattern?: string;
   readonly trim?: boolean;
+  /**
+   * Values that differ only in letter case are the same value: to a unique
+   * constraint, to a lookup and to sorting. The value is stored as written.
+   * An e-mail address is compared this way unless it says otherwise.
+   */
+  readonly caseInsensitive?: boolean;
   readonly format?: "plain" | "email" | "url" | "phone" | "slug" | "uuid" | "countryCode" | "currencyCode";
 }
 
@@ -306,7 +312,7 @@ export const t = {
     return { kind: "string", ...opts };
   },
   email(opts: Omit<StringType, "kind" | "format"> = {}): StringType {
-    return { kind: "string", maxLength: 254, trim: true, ...opts, format: "email" };
+    return { kind: "string", maxLength: 254, trim: true, caseInsensitive: true, ...opts, format: "email" };
   },
   url(opts: Omit<StringType, "kind" | "format"> = {}): StringType {
     return { kind: "string", maxLength: 2048, trim: true, ...opts, format: "url" };
@@ -414,13 +420,14 @@ export const f = {
   string<const TN extends boolean = false, const TR extends boolean = false>(
     opts?: Omit<StringType, "kind"> & FieldOpts<TN, TR>,
   ): FieldDef<StringType, TN, TR> {
-    const { minLength, maxLength, pattern, trim, format, ...meta } = opts ?? {};
+    const { minLength, maxLength, pattern, trim, caseInsensitive, format, ...meta } = opts ?? {};
     const type: StringType = {
       kind: "string",
       ...(minLength !== undefined ? { minLength } : {}),
       ...(maxLength !== undefined ? { maxLength } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
       ...(trim !== undefined ? { trim } : {}),
+      ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
       ...(format !== undefined ? { format } : {}),
     };
     return field(type, meta as FieldOpts<TN, TR>);
@@ -428,36 +435,39 @@ export const f = {
   email<const TN extends boolean = false, const TR extends boolean = false>(
     opts?: Omit<StringType, "kind" | "format"> & FieldOpts<TN, TR>,
   ): FieldDef<StringType, TN, TR> {
-    const { minLength, maxLength, pattern, trim, ...meta } = opts ?? {};
+    const { minLength, maxLength, pattern, trim, caseInsensitive, ...meta } = opts ?? {};
     const type = t.email({
       ...(minLength !== undefined ? { minLength } : {}),
       ...(maxLength !== undefined ? { maxLength } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
       ...(trim !== undefined ? { trim } : {}),
+      ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
     });
     return field(type, { privacy: "pii", ...meta } as FieldOpts<TN, TR>);
   },
   url<const TN extends boolean = false, const TR extends boolean = false>(
     opts?: Omit<StringType, "kind" | "format"> & FieldOpts<TN, TR>,
   ): FieldDef<StringType, TN, TR> {
-    const { minLength, maxLength, pattern, trim, ...meta } = opts ?? {};
+    const { minLength, maxLength, pattern, trim, caseInsensitive, ...meta } = opts ?? {};
     const type = t.url({
       ...(minLength !== undefined ? { minLength } : {}),
       ...(maxLength !== undefined ? { maxLength } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
       ...(trim !== undefined ? { trim } : {}),
+      ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
     });
     return field(type, meta as FieldOpts<TN, TR>);
   },
   slug<const TN extends boolean = false, const TR extends boolean = false>(
     opts?: Omit<StringType, "kind" | "format"> & FieldOpts<TN, TR>,
   ): FieldDef<StringType, TN, TR> {
-    const { minLength, maxLength, pattern, trim, ...meta } = opts ?? {};
+    const { minLength, maxLength, pattern, trim, caseInsensitive, ...meta } = opts ?? {};
     const type = t.slug({
       ...(minLength !== undefined ? { minLength } : {}),
       ...(maxLength !== undefined ? { maxLength } : {}),
       ...(pattern !== undefined ? { pattern } : {}),
       ...(trim !== undefined ? { trim } : {}),
+      ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
     });
     return field(type, meta as FieldOpts<TN, TR>);
   },

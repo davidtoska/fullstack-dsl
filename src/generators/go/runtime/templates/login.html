@@ -1,0 +1,14 @@
+{{define "content"}}
+<section class="card">
+  <h1>{{.App.Name}}</h1>
+  <p class="lead">{{t "login.lead"}}</p>
+  {{template "errors" .}}
+  <form method="post" action="{{.Base}}/login" class="stack">
+    <input type="hidden" name="next" value="{{.Next}}">
+    {{template "field" .F.email}}
+    {{template "field" .F.password}}
+    <button class="btn primary wide">{{t "login.submit"}}</button>
+  </form>
+  {{if .Signup}}<p class="alt">{{t "login.noAccount"}} <a href="{{.Base}}/signup">{{t "signup.title"}}</a></p>{{end}}
+</section>
+{{end}}

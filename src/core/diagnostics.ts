@@ -13,6 +13,12 @@ export interface Diagnostic {
   readonly path: string;
   readonly message: string;
   readonly hint?: string;
+  /**
+   * Set when the specification was produced by a layer above (for example the
+   * compact form): `path` then points at what the author wrote, and this is
+   * where the problem sits in the expanded specification.
+   */
+  readonly expandedPath?: string;
 }
 
 export function error(code: string, path: string, message: string, hint?: string): Diagnostic {
@@ -40,7 +46,8 @@ export function formatDiagnostics(diagnostics: readonly Diagnostic[]): string {
   return diagnostics
     .map((d) => {
       const prefix = `[${d.severity.toUpperCase()} ${d.code}] ${d.path}: ${d.message}`;
-      return d.hint ? `${prefix}\n  hint: ${d.hint}` : prefix;
+      const expanded = d.expandedPath !== undefined ? `\n  expands to: ${d.expandedPath}` : "";
+      return d.hint ? `${prefix}${expanded}\n  hint: ${d.hint}` : `${prefix}${expanded}`;
     })
     .join("\n");
 }

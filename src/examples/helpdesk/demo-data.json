@@ -1,0 +1,194 @@
+{
+  "_about": "Demo data for the generated helpdesk application. Loaded through the application's own pages by demo.ts. The passwords are for this local demo only.",
+  "workspaces": [
+    {
+      "name": "Nordlys Energi",
+      "admin": {
+        "name": "Ingrid Solberg",
+        "email": "ingrid@nordlys.example",
+        "password": "nordlys-fjord-furu-3294"
+      },
+      "teams": [
+        {
+          "name": "Technical",
+          "description": "Meters, outages and installations"
+        },
+        {
+          "name": "Billing",
+          "description": "Invoices, payments and contracts"
+        }
+      ],
+      "members": [
+        {
+          "name": "Marius Lund",
+          "email": "marius@nordlys.example",
+          "password": "brygge-fjord-vidde-1438",
+          "role": "lead",
+          "team": "Technical"
+        },
+        {
+          "name": "Sara Nilsen",
+          "email": "sara@nordlys.example",
+          "password": "myr-skjaer-furu-9181",
+          "role": "agent",
+          "team": "Technical"
+        },
+        {
+          "name": "Jonas Berg",
+          "email": "jonas@nordlys.example",
+          "password": "granitt-vidde-furu-8376",
+          "role": "agent",
+          "team": "Billing"
+        },
+        {
+          "name": "Kari Hagen",
+          "email": "kari@nordlys.example",
+          "password": "vidde-brygge-fjord-1158",
+          "role": "viewer"
+        }
+      ],
+      "customers": [
+        {
+          "by": "sara@nordlys.example",
+          "name": "Bakeriet Brød & Co",
+          "email": "post@brodogco.example",
+          "phone": "+47 22 00 11 22",
+          "company": "Brød & Co AS",
+          "monthlyFee": "1890",
+          "monthlyFee.currency": "NOK"
+        },
+        {
+          "by": "sara@nordlys.example",
+          "name": "Havgapet Camping",
+          "email": "resepsjon@havgapet.example",
+          "company": "Havgapet Camping ANS",
+          "monthlyFee": "4250.50",
+          "monthlyFee.currency": "NOK"
+        },
+        {
+          "by": "marius@nordlys.example",
+          "name": "Solsiden Borettslag",
+          "email": "styret@solsiden.example",
+          "phone": "+47 73 00 44 55",
+          "monthlyFee": "12400",
+          "monthlyFee.currency": "NOK"
+        },
+        {
+          "by": "jonas@nordlys.example",
+          "name": "Verkstedet Nilsen",
+          "email": "faktura@verkstedet.example",
+          "company": "Nilsen Mek AS",
+          "notes": "Prefers invoices by email.",
+          "monthlyFee": "149.90",
+          "monthlyFee.currency": "EUR"
+        }
+      ],
+      "tickets": [
+        {
+          "by": "sara@nordlys.example",
+          "subject": "Smart meter shows no readings",
+          "customer": "Bakeriet Brød & Co",
+          "priority": "high",
+          "description": "No hourly values since Monday. The display on the meter is dark."
+        },
+        {
+          "by": "sara@nordlys.example",
+          "subject": "Request for a second connection point",
+          "customer": "Havgapet Camping",
+          "priority": "normal",
+          "description": "New cabins on the north side need their own supply.",
+          "steps": [
+            {
+              "action": "awaitCustomer"
+            }
+          ]
+        },
+        {
+          "by": "marius@nordlys.example",
+          "subject": "Planned outage: who is affected?",
+          "customer": "Solsiden Borettslag",
+          "priority": "low",
+          "description": "The board wants a list of stairwells affected on the 14th.",
+          "steps": [
+            {
+              "action": "resolve",
+              "resolution": "Sent the list of affected stairwells and the time window to the board."
+            }
+          ]
+        },
+        {
+          "by": "marius@nordlys.example",
+          "subject": "Suspected tampering with the meter cabinet",
+          "customer": "Solsiden Borettslag",
+          "priority": "urgent",
+          "confidential": true,
+          "description": "Seal broken on the cabinet in stairwell C. Handle discreetly."
+        },
+        {
+          "by": "jonas@nordlys.example",
+          "subject": "Invoice charged twice in November",
+          "customer": "Verkstedet Nilsen",
+          "priority": "high",
+          "description": "The November invoice was drawn from the account on both the 20th and the 22nd.",
+          "steps": [
+            {
+              "action": "resolve",
+              "resolution": "Refunded the second charge. Confirmation sent by email."
+            },
+            {
+              "action": "close",
+              "by": "ingrid@nordlys.example"
+            }
+          ]
+        },
+        {
+          "by": "jonas@nordlys.example",
+          "subject": "Change of invoice address",
+          "customer": "Verkstedet Nilsen",
+          "priority": "low",
+          "description": "New postal address from January."
+        }
+      ]
+    },
+    {
+      "name": "Fjord Sykkel",
+      "admin": {
+        "name": "Ola Vik",
+        "email": "ola@fjordsykkel.example",
+        "password": "morild-nordlys-rim-9577"
+      },
+      "teams": [
+        {
+          "name": "Workshop",
+          "description": "Repairs and service"
+        }
+      ],
+      "members": [
+        {
+          "name": "Emma Dahl",
+          "email": "emma@fjordsykkel.example",
+          "password": "myr-elv-nordlys-6676",
+          "role": "agent",
+          "team": "Workshop"
+        }
+      ],
+      "customers": [
+        {
+          "by": "emma@fjordsykkel.example",
+          "name": "Per Strand",
+          "email": "per.strand@post.example",
+          "phone": "+47 900 11 222"
+        }
+      ],
+      "tickets": [
+        {
+          "by": "emma@fjordsykkel.example",
+          "subject": "Brakes squeal after service",
+          "customer": "Per Strand",
+          "priority": "normal",
+          "description": "Front brake squeals when wet. Serviced last week."
+        }
+      ]
+    }
+  ]
+}
