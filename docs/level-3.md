@@ -15,7 +15,7 @@ At level 3 an application is a list of features. A feature is a complete piece o
 `fullstack-dsl init my-app` writes a folder with an `app.ts` ([installing](../README.md#start)). It looks like this:
 
 ```ts complete
-import { defineFeatureApp, features } from "fullstack-dsl";
+import { defineFeatureApp, features } from "fullstack-dsl-toolkit";
 
 export default defineFeatureApp({
   id: "my-app",
@@ -39,7 +39,7 @@ What you have now:
 Now change something. Add the organisations that contacts work for, and the sales you have with them:
 
 ```ts complete
-import { defineFeatureApp, features } from "fullstack-dsl";
+import { defineFeatureApp, features } from "fullstack-dsl-toolkit";
 
 export default defineFeatureApp({
   id: "my-app",
@@ -87,7 +87,7 @@ A feature can be used once in an application. There is no field for a person yet
 `customizeFeature` returns a changed copy of a feature:
 
 ```ts complete
-import { customizeFeature, defineFeatureApp, f, features } from "fullstack-dsl";
+import { customizeFeature, defineFeatureApp, f, features } from "fullstack-dsl-toolkit";
 
 const customers = customizeFeature(features.contacts(), {
   entities: {
@@ -121,7 +121,7 @@ To put a field of your own in the place of one that is there, name it under both
 ## A feature of your own
 
 ```ts complete
-import { defineFeature, defineFeatureApp, f, features } from "fullstack-dsl";
+import { defineFeature, defineFeatureApp, f, features } from "fullstack-dsl-toolkit";
 
 const visits = defineFeature({
   name: "visits",
@@ -167,7 +167,7 @@ Put each feature in a file of its own when there are several.
 ## Roles, sign-up, plans and the menu
 
 ```ts complete
-import { defineFeatureApp, features } from "fullstack-dsl";
+import { defineFeatureApp, features } from "fullstack-dsl-toolkit";
 
 export default defineFeatureApp({
   id: "crm",
@@ -218,4 +218,4 @@ Nothing is closed off, and you need not leave all at once:
 
 1. An entity of your own is written at level 2 already, inside `defineFeature`.
 2. Commands, webhooks, jobs, pages and routes at level 1 go under `extend`.
-3. `npx fullstack-dsl app.ts --print compact` prints the whole application as it is at level 2, as JSON. That is the argument of `defineCompactApp`, so it can be pasted into one, and it compiles to the same application. `--print spec` does the same for level 1.
+3. `npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --print compact` prints the whole application as it is at level 2, as JSON. That is the argument of `defineCompactApp`, so it can be pasted into one, and it compiles to the same application. `--print spec` does the same for level 1.

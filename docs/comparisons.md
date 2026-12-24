@@ -8,7 +8,7 @@ These applications were written to find out how far the format reaches, and what
 
 ## The helpdesk, written both ways
 
-[src/examples/helpdesk/compact.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/helpdesk/compact.ts) is the helpdesk of [app.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/helpdesk/app.ts) in the compact form: 222 lines against 467.
+[examples/apps/helpdesk/compact.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/helpdesk/compact.ts) is the helpdesk of [app.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/helpdesk/app.ts) in the compact form: 222 lines against 467.
 
 | | Result |
 |---|---|
@@ -23,12 +23,12 @@ The end-to-end tests in [tests/go-app.test.ts](https://github.com/davidtoska/ful
 
 ## Three open-source applications
 
-To see what the format can hold, three large applications were written in it from their own source code: [`plane/app.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/plane/app.ts), [`calcom/app.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/calcom/app.ts), and [`ghost/app.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/ghost/app.ts). Each file says which tables it covers and marks every place where the format could not say what the application does with a `GAP` comment and what was written instead.
+To see what the format can hold, three large applications were written in it from their own source code: [`plane/app.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/plane/app.ts), [`calcom/app.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/calcom/app.ts), and [`ghost/app.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/ghost/app.ts). Each file says which tables it covers and marks every place where the format could not say what the application does with a `GAP` comment and what was written instead.
 
 ```bash
 npm run probe:oss              # validation, SQLite, OpenAPI, Go: how far each one gets
 npm run probe:oss -- --run     # also build and start each generated application (needs Go)
-npm run probe -- src/examples/ghost/app.ts --verbose   # one of them, with every diagnostic
+npm run probe -- examples/apps/ghost/app.ts --verbose   # one of them, with every diagnostic
 ```
 
 | | Plane | Cal.com | Ghost |
@@ -61,13 +61,13 @@ All three compile, SQLite creates every table, and the generated Go applications
 
 Writing them also found three faults in the generators, all fixed: two full-text indexes with the same name produced a schema SQLite rejected (now `SQL_OBJECT_NAME_COLLISION`); the Go target ignored a resource's save steps without saying so (now `GO_EFFECT_NOT_EXECUTED`); and a value it could not work out for a transition was written to the column as `0` (now the field is left alone). And it is why the Go target learned to evaluate relation paths and aggregates: without them Plane's projects were visible to nobody.
 
-**How much is mechanical.** [`scaffold.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/scaffold.ts) turns one short description per entity into its DTOs, resource, list, detail page, form, routes, and menu entry. Those descriptions are about 15 % of each file (some 220 of 1 500 lines) and produce 40–52 % of the resulting specification. The helper is local to these examples and no part of the format. Each of the three is also written in the [compact form](#the-three-written-both-ways), which needs no helper and takes in the permissions, row rules and lifecycles as well.
+**How much is mechanical.** [`scaffold.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/scaffold.ts) turns one short description per entity into its DTOs, resource, list, detail page, form, routes, and menu entry. Those descriptions are about 15 % of each file (some 220 of 1 500 lines) and produce 40–52 % of the resulting specification. The helper is local to these examples and no part of the format. Each of the three is also written in the [compact form](#the-three-written-both-ways), which needs no helper and takes in the permissions, row rules and lifecycles as well.
 
 `tests/oss-examples.test.ts` keeps all of this true: every rule, guard, and assigned value the Go target compiled for the three is prepared against the generated schema in SQLite, and Plane is run for real: an administrator, a member, a guest, and a second workspace each see exactly the projects and issues the rules give them, in lists and by address.
 
 ## The three, written both ways
 
-[Plane](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/plane/compact.ts), [Cal.com](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/calcom/compact.ts) and [Ghost](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/ghost/compact.ts) are each written in the compact form next to their `app.ts`. [tests/compact-oss.test.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/tests/compact-oss.test.ts) holds the two against each other, and [tests/oss-examples.test.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/tests/oss-examples.test.ts) asks the same of both, including Plane built, started and used as an administrator, a member, a guest and a second workspace.
+[Plane](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/plane/compact.ts), [Cal.com](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/calcom/compact.ts) and [Ghost](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/ghost/compact.ts) are each written in the compact form next to their `app.ts`. [tests/compact-oss.test.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/tests/compact-oss.test.ts) holds the two against each other, and [tests/oss-examples.test.ts](https://github.com/davidtoska/fullstack-dsl/blob/main/tests/oss-examples.test.ts) asks the same of both, including Plane built, started and used as an administrator, a member, a guest and a second workspace.
 
 | | Plane | Cal.com | Ghost |
 |---|---|---|---|

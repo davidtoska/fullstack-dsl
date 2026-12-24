@@ -33,13 +33,15 @@ The codes are stable. Their texts may be improved.
 - [SQLite](#sqlite)
 - [OpenAPI](#openapi)
 - [The Go target](#the-go-target)
+- [The clients](#the-clients)
 
 ## The command line
 
 | Code | Severity | Meaning, and what to do |
 | --- | --- | --- |
 | `USAGE` | error | The command is not written right. `--help` shows how |
-| `UNKNOWN_TARGET` | error | `--targets` names a generator that does not exist. There are `ir`, `sqlite`, `openapi` and `go` |
+| `UNKNOWN_TARGET` | error | `--targets` names a generator that does not exist. There is always `ir`; the others come from the modules named with `--generators` |
+| `GENERATORS_NOT_LOADED` | error | `--generators` names a module that is not there, that throws, or that exports no generator |
 | `SPEC_NOT_FOUND` | error | There is no such file, or it is a folder. Name the module |
 | `SPEC_IS_JSON` | error | A specification is a TypeScript module. Give the object to a `define…` function and export the result |
 | `SPEC_LOAD_FAILED` | error | The module threw, or did not finish. The place is given. An unknown builder such as `f.number` ends here. If imports are what it cannot read, write `"type": "module"` in the nearest `package.json` |
@@ -367,3 +369,14 @@ An error here means that no application is generated. A warning says what is lef
 | `GO_API_PATH_TAKEN` | warning | The operation's address belongs to a page or to the application itself |
 | `GO_AUTH_SCHEME_NOT_SUPPORTED` | warning | People sign in with a session cookie, whatever else is declared |
 | `GO_SECURITY_SETTING_NOT_ENFORCED` | warning | A second factor, how long the audit log is kept, or approval by two people. See to it in another way |
+
+## The clients
+
+From the targets `elm` and `react`. What they leave out is on the server's own pages.
+
+| Code | Severity | Meaning, and what to do |
+| --- | --- | --- |
+| `CLIENT_VIEW_NOT_SUPPORTED` | warning | A board, a dashboard, a custom view, or a page for a query or a command. Only the lists, pages and forms of resources are made |
+| `CLIENT_SECTION_NOT_SUPPORTED` | warning | Sections other than fields, such as related lists and history |
+| `CLIENT_FIELD_NOT_SUPPORTED` | warning | A nested record, a type without a control, or an amount of money in a form |
+| `CLIENT_ACTION_NOT_SUPPORTED` | warning | Buttons on rows, and filters on something other than choices, references and yes or no |

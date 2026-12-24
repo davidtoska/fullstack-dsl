@@ -32,7 +32,8 @@ describe("One server, several clients", () => {
         const { ui: _ui, ...rest } = ir.spec;
         return stableStringify(rest);
       });
-      assert.equal(servers.length, 2);
+      assert.equal(servers.length, Object.keys(system.clients).length);
+      assert.ok(servers.length > 1);
       assert.equal(new Set(servers).size, 1);
     });
 

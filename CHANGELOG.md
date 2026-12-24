@@ -2,6 +2,23 @@
 
 Breaking changes come first. Before 1.0, a minor version may have them.
 
+## 0.3.0
+
+The package is the types alone. The code is an example of how to use them.
+
+### Breaking
+
+- **`fullstack-dsl` exports types, and no code.** The `define…` functions, the compiler, the command line and `init` are in `fullstack-dsl-toolkit`, in `examples/`. Change `from "fullstack-dsl"` to `from "fullstack-dsl-toolkit"`. The generators are in `fullstack-dsl-toolkit/generators`, and what was `fullstack-dsl/toolkit` is `fullstack-dsl-toolkit/internals`.
+- **The command line has no generators of its own but `ir`.** Name where the others are: `--generators fullstack-dsl-toolkit/generators`. Any module that exports generators will do, so your own can be run too. `UNKNOWN_TARGET` lists what was found.
+- `builtinGenerators` is called `exampleGenerators`, and the id of the SQLite generator is `sqlite`, as on the command line. It was `sql-sqlite`.
+- In the repository, `src/examples` is `examples/apps`, `src/generators` is `examples/generators`, and the rest of the code is in `examples/toolkit`.
+
+### New
+
+- `irGenerator` is exported by the toolkit itself, since it belongs to no target.
+- **Clients in Elm and in React**: the targets `elm` and `react` write an application for the browser for each client of a system, against the JSON API of the Go server. See [systems.md](docs/systems.md#clients-of-their-own).
+- The support example has a third client, an overview for the administrator, and `npm run demo:support -- --clients elm` (or `react`) runs all three against one server.
+
 ## 0.2.0
 
 The three levels, systems of one server and several clients, the Go target, and the work to make all of it ready for production.

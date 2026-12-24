@@ -4,19 +4,20 @@ import type { ColumnDef, FormFieldLayoutDef } from "../level-1-spec/view.ts";
 import type { Access, CheckCompactApp, Entities, EntityNames, FieldRules, Lists, Mistake, Own, Relations, Shown } from "./check.ts";
 import type { CompactApp, CompactEntity, CompactExtension, CompactMenuGroup, CompactRelated, DetailFieldDef, SectionBreak } from "./types.ts";
 
-export type ScreenPart =
-  | "screens"
-  | "path"
-  | "list"
-  | "filters"
-  | "empty"
-  | "detail"
-  | "subtitle"
-  | "summary"
-  | "related"
-  | "form"
-  | "newLabel"
-  | "menu";
+export type ScreenPart = (readonly [
+  "screens",
+  "path",
+  "list",
+  "filters",
+  "empty",
+  "detail",
+  "subtitle",
+  "summary",
+  "related",
+  "form",
+  "newLabel",
+  "menu",
+])[number];
 
 export type CompactScreens = Pick<CompactEntity, ScreenPart>;
 

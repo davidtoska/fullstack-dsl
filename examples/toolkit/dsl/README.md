@@ -1,6 +1,6 @@
 # The three levels
 
-Each level compiles to the one below it. Only level 1 goes on to the IR and the generators. How to write each of them: [level 3](../../docs/level-3.md), [level 2](../../docs/level-2.md), [level 1](../../docs/level-1.md).
+Each level compiles to the one below it. Only level 1 goes on to the IR and the generators. How to write each of them: [level 3](../../../docs/level-3.md), [level 2](../../../docs/level-2.md), [level 1](../../../docs/level-1.md).
 
 ```text
 level-3-features   defineFeatureApp(...)   finished features, a few lines each
@@ -12,7 +12,7 @@ level-2-compact    defineCompactApp(...)   entities; DTOs, permissions, views an
 level-1-spec       defineApp(...)          everything spelled out
         │
         ▼
-../compiler  ->  AppIR  ->  ../generators
+../compiler  ->  AppIR  ->  ../../generators
 ```
 
 | Level | You write | Already decided |
@@ -25,7 +25,7 @@ level-1-spec       defineApp(...)          everything spelled out
 
 Every level can be written as one application (`define...App`) or as a system: `define...Server`, one `define...Client(server, ...)` per client, and `define...System`. The server owns data, logic and access, down to who may see or set a single field (`fieldAccess`). A client owns its screens. How it looks belongs in neither.
 
-Put each client in a file of its own, as in `examples/support/clients/`. Its type is computed from the server it is given, so a name the server does not have is an error where it is written.
+Put each client in a file of its own, as in `examples/apps/support/clients/`. Its type is computed from the server it is given, so a name the server does not have is an error where it is written.
 
 ## Where does it go?
 
@@ -37,7 +37,8 @@ Put each client in a file of its own, as in `examples/support/clients/`. Its typ
 ## Rules
 
 - A level imports from the levels below it and from `core/`, never from above, nor from the compiler or the generators. `tests/levels.test.ts` checks this.
-- Levels 2 and 3 have the same files: `types.ts` (what is written), `shapes.ts` (the same as a table, checked at run time), `check.ts` (what the editor compares), `expand.ts` and `expand-system.ts` (one level down), `index.ts` (the `define...` functions).
+- Levels 2 and 3 have the same files: `types.ts` (what is written, in `src`), `shapes.ts` (the same as a table, checked at run time), `check.ts` (what the editor compares), `expand.ts` and `expand-system.ts` (one level down), `index.ts` (the `define...` functions).
+- The types of each level are in `src/dsl`, in files of the same names. Here is their code.
 - A property added to a type is added to the table in `shapes.ts` too. The type checker says so if it is not.
 - Every expansion records where each part came from, so an error is reported where the author wrote it, whatever the level.
 - There is always a way down: `extend` takes level 1 parts on both upper levels, and `defineFeature` takes level 2 entities on level 3.

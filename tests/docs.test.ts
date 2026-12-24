@@ -22,7 +22,8 @@ import type { ObjectNode } from "../examples/toolkit/core/shape.ts";
  *
  * A code block is an example to be compiled when it is marked "ts complete".
  * It is then a module of its own. When its default export is a specification,
- * every target must take it without an error or a warning.
+ * every target must take it without an error or a warning. The Elm and React
+ * clients are examples that say what they leave out, so there it is no error.
  */
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -92,7 +93,7 @@ describe("examples in the documentation", () => {
         const compiled = compileToIR(spec);
         found = compiled.ok ? [...compiled.warnings, ...runGenerators(compiled.ir, runs).diagnostics] : compiled.diagnostics;
       }
-      const problems = found.filter((diagnostic) => diagnostic.severity !== "info");
+      const problems = found.filter(({ severity, code }) => severity === "error" || (severity === "warning" && !code.startsWith("CLIENT_")));
       assert.equal(problems.length, 0, formatDiagnostics(problems));
     });
   }

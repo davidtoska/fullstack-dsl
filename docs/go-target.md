@@ -5,7 +5,7 @@
 Any specification can be generated and started by hand. This needs Go 1.26 or later:
 
 ```bash
-npx fullstack-dsl app.ts --targets go --out generated
+npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --targets go --out generated
 cd generated/app && go run .
 ```
 
@@ -17,7 +17,7 @@ npm run demo:helpdesk -- --locale nb       # Norwegian
 npm run demo:helpdesk -- --addr 127.0.0.1:9000 --reset
 ```
 
-The demo generates `generated/helpdesk/app/`, builds it with `go build`, starts it, and fills it with two workspaces through its own pages. Who can sign in, and with what, is in [`src/examples/helpdesk/demo-data.json`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/helpdesk/demo-data.json).
+The demo generates `generated/helpdesk/app/`, builds it with `go build`, starts it, and fills it with two workspaces through its own pages. Who can sign in, and with what, is in [`examples/apps/helpdesk/demo-data.json`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/helpdesk/demo-data.json).
 
 ## What is generated
 

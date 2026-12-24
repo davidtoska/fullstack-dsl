@@ -13,8 +13,9 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 
 /** The Elm compiler, or undefined when none is installed. */
 export function findElm(): string | undefined {
-  const local = join(root, "node_modules/elm/bin/elm");
-  for (const candidate of ["elm", local, `${local}.exe`]) {
+  // Where the npm package `elm` puts the compiler for this machine.
+  const local = join(root, "node_modules/@elm_binaries", `${process.platform}_${process.arch}`, process.platform === "win32" ? "elm.exe" : "elm");
+  for (const candidate of ["elm", local]) {
     if (candidate !== "elm" && !existsSync(candidate)) continue;
     if (spawnSync(candidate, ["--version"], { encoding: "utf8" }).status === 0) return candidate;
   }

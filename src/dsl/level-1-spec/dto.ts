@@ -2,7 +2,7 @@ import type { Expr } from "../../core/expr.ts";
 import type { LocalizedText } from "../../core/locale.ts";
 import type { FieldDef, FieldMap } from "../../core/types.ts";
 
-export type DtoDirection = "read" | "write" | "bidirectional";
+export type DtoDirection = (readonly ["read", "write", "bidirectional"])[number];
 
 export interface RelationIncludeDef {
   /** Target DTO name used to serialize the included relation. */

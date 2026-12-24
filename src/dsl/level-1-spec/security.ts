@@ -35,7 +35,7 @@ export type AuthScheme =
       readonly allowJitProvisioning?: boolean;
     };
 
-export type AccessScope = "own" | "team" | "department" | "tenant" | "all";
+export type AccessScope = (readonly ["own", "team", "department", "tenant", "all"])[number];
 
 export interface PermissionDef {
   readonly description: LocalizedText;

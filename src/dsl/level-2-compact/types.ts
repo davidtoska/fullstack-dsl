@@ -150,7 +150,7 @@ export interface CompactRelated {
 }
 
 /** Whether an entity's screens follow from its fields, or are only those written out. */
-export type ScreenMode = "auto" | "written";
+export type ScreenMode = (readonly ["auto", "written"])[number];
 
 export interface CompactEntity {
   // -- The data, as in the ordinary format -----------------------------------

@@ -11,49 +11,42 @@
  * 3. Portable across database, backend, and frontend target generators.
  */
 
-export type ContextKey =
-  | "actor.id"
-  | "actor.tenantId"
-  | "actor.teamId"
-  | "actor.departmentId"
-  | "actor.isAuthenticated"
-  | "actor.isTenantAdmin"
-  | "now"
-  | "today"
-  | "locale";
+export type ContextKey = (readonly ["actor.id", "actor.tenantId", "actor.teamId", "actor.departmentId", "actor.isAuthenticated", "actor.isTenantAdmin", "now", "today", "locale"])[number];
 
-export type UnaryOp =
-  | "not"
-  | "neg"
-  | "isNull"
-  | "isNotNull"
-  | "length"
-  | "lower"
-  | "upper"
-  | "trim"
-  | "abs"
-  | "moneyAmount"
-  | "moneyCurrency";
+export type UnaryOp = (readonly [
+  "not",
+  "neg",
+  "isNull",
+  "isNotNull",
+  "length",
+  "lower",
+  "upper",
+  "trim",
+  "abs",
+  "moneyAmount",
+  "moneyCurrency",
+])[number];
 
-export type BinaryOp =
-  | "eq"
-  | "neq"
-  | "lt"
-  | "lte"
-  | "gt"
-  | "gte"
-  | "add"
-  | "sub"
-  | "mul"
-  | "div"
-  | "mod"
-  | "contains"
-  | "startsWith"
-  | "endsWith"
-  | "matches"
-  | "in";
+export type BinaryOp = (readonly [
+  "eq",
+  "neq",
+  "lt",
+  "lte",
+  "gt",
+  "gte",
+  "add",
+  "sub",
+  "mul",
+  "div",
+  "mod",
+  "contains",
+  "startsWith",
+  "endsWith",
+  "matches",
+  "in",
+])[number];
 
-export type AggregateOp = "count" | "sum" | "min" | "max" | "exists" | "all";
+export type AggregateOp = (readonly ["count", "sum", "min", "max", "exists", "all"])[number];
 
 export interface LiteralExpr<T = unknown> {
   readonly kind: "literal";

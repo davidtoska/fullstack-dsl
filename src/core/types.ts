@@ -43,7 +43,7 @@ export type RefId<TEntity extends string = string> = string & { readonly __ref: 
 
 export type EnumValue<TEnum extends string = string> = string & { readonly __enum: TEnum };
 
-export type DeleteBehavior = "restrict" | "cascade" | "setNull";
+export type DeleteBehavior = (readonly ["restrict", "cascade", "setNull"])[number];
 
 export interface StringType {
   readonly kind: "string";
@@ -219,7 +219,7 @@ export type InferType<T extends TypeDescriptor> =
   : T extends BytesType ? Uint8Array
   : never;
 
-export type SemanticTone = "neutral" | "info" | "success" | "warning" | "danger";
+export type SemanticTone = (readonly ["neutral", "info", "success", "warning", "danger"])[number];
 
 export interface EnumOptionDef<TValue extends string = string> {
   readonly value: TValue;
@@ -241,7 +241,7 @@ export interface StructDef<TFields extends FieldMap = FieldMap> {
   readonly fields: TFields;
 }
 
-export type PrivacyClassification = "public" | "internal" | "pii" | "sensitive" | "secret";
+export type PrivacyClassification = (readonly ["public", "internal", "pii", "sensitive", "secret"])[number];
 
 export interface FieldMetadata {
   readonly label?: LocalizedText;

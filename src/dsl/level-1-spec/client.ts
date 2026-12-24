@@ -21,7 +21,7 @@ import type { ActionTarget, ActionTriggerDef, BoardViewDef, ColumnDef, CustomVie
 /** Everything but the screens. */
 export type ServerSpec = Omit<AppSpec, "ui">;
 
-export type ClientPlatform = "web" | "mobile" | "desktop";
+export type ClientPlatform = (readonly ["web", "mobile", "desktop"])[number];
 
 export interface ClientSpec extends UiConfig {
   readonly label: LocalizedText;

@@ -11,8 +11,10 @@
 
 ## The loop
 
+`fullstack-dsl` is the types alone. `fullstack-dsl-toolkit` has the `define…` functions, the compiler and the command. In step 2, `elm` and `react` are targets too: clients in the browser.
+
 1. `npx fullstack-dsl init my-app --level 3` (or `--level 2`, `--tenants one`, `--system`) writes app.ts and a project.
-2. `npx fullstack-dsl app.ts --check --typecheck --targets ir,sqlite,openapi,go --json`. Without `go` in the list, the Go target is not checked.
+2. `npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --check --typecheck --targets ir,sqlite,openapi,go --json`. Without `go` in the list, the Go target is not checked.
 3. Exit code 0: fine. 1: fix the specification. 2: wrong command. 3: the file does not load. 4: a bug in the library. For each entry in `diagnostics`, go to `path` (`entities.Task.list[0]`, or `file` and `line`), read `message`, do what `hint` says. A mistake can be there twice, as a `TYPE_ERROR` from TypeScript and in plainer words from the compiler: read the one with a `hint` first. Fix errors, then warnings. Codes: docs/diagnostics.md.
 4. The same command without `--check --json` writes to `generated/`; start with `cd generated/app && go run .`
 
@@ -21,7 +23,7 @@
 ## Level 3, complete
 
 ```ts complete
-import { customizeFeature, defineFeature, defineFeatureApp, f, features } from "fullstack-dsl";
+import { customizeFeature, defineFeature, defineFeatureApp, f, features } from "fullstack-dsl-toolkit";
 
 const visits = defineFeature({
   name: "visits",
@@ -61,7 +63,7 @@ Roles are `admin` (everything), `member` and `viewer`; add more under `roles`.
 ## Level 2, complete
 
 ```ts complete
-import { defineCompactApp, defineEnum, e, f } from "fullstack-dsl";
+import { defineCompactApp, defineEnum, e, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "helpdesk", name: "Helpdesk", version: "0.1.0" },

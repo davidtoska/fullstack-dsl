@@ -16,7 +16,7 @@ We make a small tool for a workshop: machines, and the repairs they need. `fulls
 ### 1. One entity
 
 ```ts complete
-import { defineCompactApp, f } from "fullstack-dsl";
+import { defineCompactApp, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "workshop", name: "Workshop", version: "0.1.0" },
@@ -49,7 +49,7 @@ Four things are always there: what the application is called (`app`), how organi
 A repair is of a machine. The reference goes on the repair, and the machine gets a relation back, so its page can list its repairs.
 
 ```ts complete
-import { defineCompactApp, defineEnum, f } from "fullstack-dsl";
+import { defineCompactApp, defineEnum, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "workshop", name: "Workshop", version: "0.1.0" },
@@ -108,7 +108,7 @@ A choice from a fixed set is an enum. It gets a name under `enums`, and the fiel
 A repair is reported, then worked on, then done. States and the moves between them make a lifecycle. It adds the field `status`, and a button on the page for each move.
 
 ```ts complete
-import { defineCompactApp, defineEnum, e, f } from "fullstack-dsl";
+import { defineCompactApp, defineEnum, e, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "workshop", name: "Workshop", version: "0.1.0" },
@@ -202,7 +202,7 @@ What is new:
 - All [kinds of fields and traits](fields.md).
 - [Two applications on the same server](systems.md), such as one for the office and one for customers.
 - [Putting it into production](production.md).
-- A larger example: [the helpdesk](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/helpdesk/compact.ts), in some 220 lines.
+- A larger example: [the helpdesk](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/helpdesk/compact.ts), in some 220 lines.
 
 ## What follows from what
 
@@ -341,7 +341,7 @@ What the conventions do not cover is written as at [level 1](level-1.md) and mer
 `dtos`, `operations`, `views`, `routes`, `navigation`, `permissions`, `rowPolicies`, `stateMachines`, `hooks`, `errors`, `async` (with `events`, `jobs`, `schedules`, `emailTemplates` and `externalPorts`).
 
 ```ts complete
-import { defineCompactApp, e, f, op, view } from "fullstack-dsl";
+import { defineCompactApp, e, f, op, view } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "stock", name: "Stock", version: "0.1.0" },
@@ -414,7 +414,7 @@ What the editor cannot see, the validator and the generators find in the expande
   hint: Say on "Customer" which field decides it: scope: { team: "<field>" }. Otherwise grant a reach it can decide.
 ```
 
-The record travels beside the specification, never in it ([`src/core/origins.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/core/origins.ts)); in JSON the original place is `expandedPath`. Every code is explained in [diagnostics.md](diagnostics.md).
+The record travels beside the specification, never in it ([`examples/toolkit/core/origins.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/toolkit/core/origins.ts)); in JSON the original place is `expandedPath`. Every code is explained in [diagnostics.md](diagnostics.md).
 
 ## What it does not do
 

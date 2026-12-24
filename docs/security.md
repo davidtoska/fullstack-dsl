@@ -22,7 +22,7 @@ Four questions decide whether somebody may do something. Each has one place in t
 | Is there a condition on the record? | `rules`: every rule for the operation must hold, whoever asks |
 
 ```ts complete
-import { defineCompactApp, e, f } from "fullstack-dsl";
+import { defineCompactApp, e, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "cases", name: "Cases", version: "0.1.0" },

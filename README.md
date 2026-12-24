@@ -1,6 +1,17 @@
 # fullstack-dsl
 
-Describe a business application once, in TypeScript: what it stores, who may do what, and what people see. The compiler checks the description. The generators turn it into a database schema, an API contract, and a running web application written in Go.
+Describe a business application once, in TypeScript: what it stores, who may do what, and what people see. The description is a data structure, and generators turn it into whole applications: a server, and as many clients as you need.
+
+**The package is types, and nothing else.** `src/` holds the TypeScript types of a specification, of what a compiler makes of it, and of a generator. There is no code in it, and it is bound to no language, database or framework. Everything that *does* something is an example of how the types can be used, in `examples/`:
+
+| Folder | Holds |
+| --- | --- |
+| [`src/`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/index.ts) | `fullstack-dsl`: the types |
+| [`examples/toolkit/`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/toolkit/index.ts) | Builders such as `defineCompactApp`, the compiler that checks a specification, and the command line |
+| [`examples/generators/`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/generators/index.ts) | `go`, a whole server; `elm` and `react`, clients in the browser; `sqlite` and `openapi` |
+| [`examples/apps/`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/support/system.ts) | Specifications, among them one server with three clients |
+
+Use the toolkit as it is, take the parts you like, or write your own. The rest of this page is about the toolkit.
 
 The description says *what*, never *how*. It mentions no database, no framework and no colours. The generated files are never edited: you change the description and generate again.
 
@@ -19,7 +30,7 @@ It is made to be written by people and by AI agents alike. Mistakes are found wh
 This is a complete application:
 
 ```ts complete
-import { defineFeatureApp, features } from "fullstack-dsl";
+import { defineFeatureApp, features } from "fullstack-dsl-toolkit";
 
 export default defineFeatureApp({
   id: "crm",
@@ -36,7 +47,7 @@ export default defineFeatureApp({
 });
 ```
 
-What you get from it:
+What the examples make of it:
 
 - **A web application** in one executable file: sign-up and sign-in, members and roles, lists with search and filters, a page for each record with everything that hangs on it, forms, and a sales pipeline from open to won or lost.
 - **Organisations kept apart.** Everyone who signs up gets a workspace. The database itself refuses a link from one workspace into another.
@@ -48,19 +59,19 @@ The pages work without JavaScript, and are in English or Norwegian.
 
 ## Start
 
-You need [Node.js](https://nodejs.org) 22.18 or later, and [Go](https://go.dev) 1.26 or later to build the generated application.
+The toolkit is a package of its own, `fullstack-dsl-toolkit`. You need [Node.js](https://nodejs.org) 22.18 or later, and [Go](https://go.dev) 1.26 or later to build the generated application.
 
-The package is not published yet. Get this repository, and build it once:
+Neither package is published yet. Get this repository, and build the toolkit once:
 
 ```bash
 npm install
-npm run build
+npm run build:toolkit
 ```
 
 Then make a project of your own, beside it:
 
 ```bash
-node dist/cli.js init ../my-app
+node examples/dist/examples/toolkit/cli.js init ../my-app
 cd ../my-app
 npm install
 npm run check      # types, specification and targets; writes nothing
@@ -69,7 +80,7 @@ npm run dev        # generates the application and starts it
 
 Open `http://127.0.0.1:8080` and create a workspace. You are its administrator. Then change `app.ts`, and run the last two commands again.
 
-Not sure what to change? [Level 3](docs/level-3.md) begins where this ends. To see a larger application with data in it, run `npm run demo:helpdesk` in this repository.
+Not sure what to change? [Level 3](docs/level-3.md) begins where this ends. To see a larger application with data in it, run `npm run demo:helpdesk` in this repository. `npm run demo:support -- --clients elm` runs one Go server with three clients in Elm, and `--clients react` the same three in React.
 
 ## Which level
 
@@ -90,7 +101,7 @@ If several kinds of people use the same data in different ways, such as an offic
 At level 2 everything about an entity stands together. The pages, the API and the permissions follow.
 
 ```ts complete
-import { defineCompactApp, f } from "fullstack-dsl";
+import { defineCompactApp, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "absence", name: "Absence", version: "0.1.0" },
@@ -134,8 +145,8 @@ An employee asks, and sees their own requests. A manager sees all of them, and g
 ## Commands
 
 ```bash
-npx fullstack-dsl app.ts --check --typecheck --targets ir,sqlite,openapi,go   # find every problem
-npx fullstack-dsl app.ts --targets go                                         # generate
+npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --check --typecheck --targets ir,sqlite,openapi,go   # find every problem
+npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --targets go                                         # generate
 ```
 
 In this repository, `npm run generate -- app.ts` runs the same program without building it.
@@ -146,7 +157,8 @@ In a project `init` did not make, write `"type": "module"` in `package.json`. Ot
 | --- | --- |
 | `--check` | Report every problem, and write nothing. Only the targets it is given are checked, and `go` is not among the default ones |
 | `--typecheck` | Check the types too, with your project's own TypeScript. Node ignores them. The other problems are reported in the same run |
-| `--targets` | `ir`, `sqlite`, `openapi` and `go`, with commas between. By default the first three |
+| `--generators` | The modules the targets come from, with commas between: a file, or a package that is installed. Every generator they export can be named in `--targets`. Without it there is only `ir` |
+| `--targets` | Which of them to run, with commas between. In the toolkit: `ir`, `sqlite`, `openapi`, `go`, `elm` and `react`. By default those that make contracts, databases and documents: the first three |
 | `--out` | Where to write. By default `generated` |
 | `--prune` | Delete files from an earlier run that are no longer made. Files you have edited are kept |
 | `--export` | Which export to use, when the module has several specifications |
@@ -161,7 +173,7 @@ Exit codes: 0 fine, 1 the specification has errors, 2 wrong command or nowhere t
 
 ## Status and limits
 
-Version 0.2.0. The names of things may still change; [CHANGELOG.md](CHANGELOG.md) says when they do. The tests build the generated applications, start them, and use them over HTTP in every role. Three large open-source applications [have been written in the format](docs/comparisons.md) to see what it holds.
+Version 0.3.0. The names of things may still change; [CHANGELOG.md](CHANGELOG.md) says when they do. The tests build the generated applications, start them, and use them over HTTP in every role. Three large open-source applications [have been written in the format](docs/comparisons.md) to see what it holds.
 
 What the generated Go application does **not** do:
 
@@ -171,6 +183,8 @@ What the generated Go application does **not** do:
 - **No commands, jobs, schedules, webhooks, file uploads, boards or dashboards.** You can describe them at level 1, and they become part of the contract, but nothing runs them.
 - **No check for overlapping periods.** It can refuse two bookings that begin at the same time, not two that overlap.
 - **One process, one SQLite file.** That is enough for many businesses, and not for all.
+
+The Elm and React clients are smaller still: [what they do](docs/systems.md#clients-of-their-own).
 
 What is left out is reported when you generate. It is never left out in silence.
 

@@ -43,29 +43,30 @@ export interface ActionTriggerDef {
   readonly onSuccessToast?: LocalizedText;
 }
 
-export type FieldPresentation =
-  | "auto"
-  | "text"
-  | "multiline"
-  | "markdown"
-  | "number"
-  | "currency"
-  | "percentage"
-  | "badge"
-  | "date"
-  | "datetime"
-  | "relativeTime"
-  | "boolean"
-  | "email"
-  | "link"
-  | "avatar"
-  | "select"
-  | "combobox"
-  | "radio"
-  | "checkbox"
-  | "switch"
-  | "fileUpload"
-  | "entityLink";
+export type FieldPresentation = (readonly [
+  "auto",
+  "text",
+  "multiline",
+  "markdown",
+  "number",
+  "currency",
+  "percentage",
+  "badge",
+  "date",
+  "datetime",
+  "relativeTime",
+  "boolean",
+  "email",
+  "link",
+  "avatar",
+  "select",
+  "combobox",
+  "radio",
+  "checkbox",
+  "switch",
+  "fileUpload",
+  "entityLink",
+])[number];
 
 export interface ColumnDef {
   readonly field: string;

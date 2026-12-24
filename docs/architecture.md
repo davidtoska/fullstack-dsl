@@ -25,11 +25,13 @@ For whoever works on the library, writes a generator, or wants to know why thing
    Multi-tenancy, optimistic concurrency (`versioned` + 3-way conflict resolution), idempotency keys, gap-free sequences, audit trails, row-level access scopes (`own`/`team`/`department`/`tenant`/`all`), ABAC rules, transactional outbox, durable retryable jobs, cron schedules, file uploads, and HMAC-verified webhooks are built into the core schema.
 5. **Typed escape hatches for bespoke code.**
    Real production systems always have 5–10% custom logic (PDF layout, payment SDKs, custom visualizations). `defineHook(...)`, `externalPorts`, and `view.custom(...)` define strict typed contracts at the boundary so generated code delegates cleanly to handwritten modules (`mode: "scaffoldOnce"`).
-6. **Two-stage architecture (`Authoring DSL → Canonical IR → Target Generators`).**
-   - **Authoring layer**: Ergonomic TypeScript builders with strict type inference (`src/core/`, `src/dsl/`), on [three levels](../README.md#which-level).
-   - **Compiler frontend**: Cross-layer semantic validation + deterministic, content-hashed JSON IR (`src/compiler/`).
+6. **The core is types.**
+   `fullstack-dsl` says what a specification, an IR and a generator *are*, and has no code. What builds, checks and generates is an implementation of those types: `examples/toolkit` is one, and nothing prevents another.
+7. **Two-stage architecture (`Authoring DSL → Canonical IR → Target Generators`).**
+   - **Authoring layer**: Ergonomic TypeScript builders with strict type inference (`core/` and `dsl/`), on [three levels](../README.md#which-level).
+   - **Compiler frontend**: Cross-layer semantic validation + deterministic, content-hashed JSON IR (`compiler/`).
    - **Target generators**: Pluggable `TargetGenerator` modules that consume only `AppIR` and emit virtual files (`database`, `backend`, `frontend`, `contract`, `docs`).
-7. **Implications are decided once, in the compiler.**
+8. **Implications are decided once, in the compiler.**
    A terse spec implies a lot: `traits: ["timestamps"]` implies columns, a projected DTO implies a wire shape, one `op.resource(...)` implies a family of endpoints. Those answers live in `AppIR.resolved`, so the SQL schema, the OpenAPI contract, and every future backend or client generator describe the *same* `createdAt`, the same required fields, and the same routes, instead of each re-deriving them slightly differently.
 
 ## From a specification to files
@@ -39,12 +41,12 @@ level 3  defineFeatureApp   ->  level 2  defineCompactApp  ->  level 1  defineAp
                                                                    |
                                           compileToIR: validated, resolved, hashed
                                                                    |
-                              ir     sqlite     openapi     go     your own generator
+                              ir   sqlite   openapi   go   elm   react   your own generator
 ```
 
 - **Each level compiles to the one below.** Dependencies only point down. A level is a function of the specification to a lower one, with a record of what each part was written from.
-- **Problems climb back up.** The compiler only knows level 1. A diagnostic found there is moved to where the author wrote the thing, level by level (`src/core/origins.ts`).
-- **The shape is checked first.** Every `define…` function holds what it is given against a table of properties (`src/core/shape.ts`, and a `shapes.ts` for each level). Types do not protect a JavaScript caller, and Node does not look at them. The tables are held against the TypeScript types by `tests/shape-types.test.ts`.
+- **Problems climb back up.** The compiler only knows level 1. A diagnostic found there is moved to where the author wrote the thing, level by level (`examples/toolkit/core/origins.ts`).
+- **The shape is checked first.** Every `define…` function holds what it is given against a table of properties (`examples/toolkit/core/shape.ts`, and a `shapes.ts` for each level). Types do not protect a JavaScript caller, and Node does not look at them. The tables are held against the TypeScript types by `tests/shape-types.test.ts`.
 - **Nothing throws.** A specification that is wrong gives diagnostics. Only an unknown builder, such as `f.number`, stops the module itself.
 
 ### What is checked
@@ -130,8 +132,8 @@ These are decided in the resolver, so the contract and any generated server or c
 ## Using it from a program
 
 ```ts complete
-import { compileToIR, defineCompactApp, f, formatDiagnostics, parseIR, runGenerators, writeGeneratedFiles } from "fullstack-dsl";
-import { goGenerator, irGenerator, openApiGenerator, sqliteGenerator } from "fullstack-dsl/generators";
+import { compileToIR, defineCompactApp, f, formatDiagnostics, parseIR, runGenerators, writeGeneratedFiles } from "fullstack-dsl-toolkit";
+import { goGenerator, irGenerator, openApiGenerator, sqliteGenerator } from "fullstack-dsl-toolkit/generators";
 
 const app = defineCompactApp({
   app: { id: "todo", name: "To do", version: "0.1.0" },
@@ -165,7 +167,8 @@ A system goes through `compileSystem` and `runSystemGenerators` in the same way,
 A generator is an object that takes the IR and gives files. It writes nothing itself, and reads nothing but the IR:
 
 ```ts complete
-import { resolveText, type TargetGenerator } from "fullstack-dsl";
+import type { TargetGenerator } from "fullstack-dsl";
+import { resolveText } from "fullstack-dsl-toolkit";
 
 export const outline: TargetGenerator = {
   id: "outline",
@@ -187,8 +190,9 @@ export const outline: TargetGenerator = {
 - The same IR must give the same bytes: no dates, no random names.
 - `layer` is `contract`, `database`, `backend`, `frontend`, `fullstack` or `docs`.
 - `system` is `"server"`, or a function that takes a compiled system. Without it the generator takes single applications only.
-- `fullstack-dsl/toolkit` has the parts the library itself is made of: naming, resolving, expanding a level. They are useful in a generator, but may change in any version.
-- Hand it to `runGenerators`. The command line runs the built-in ones only: to add one there, list it in `src/generators/index.ts`.
+- `fullstack-dsl-toolkit/internals` has the parts the library itself is made of: naming, resolving, expanding a level. They are useful in a generator, but may change in any version.
+- Hand it to `runGenerators`, or name its module on the command line: `npx fullstack-dsl app.ts --generators ./outline.ts --targets outline`.
+- The type is all it needs from `fullstack-dsl`. A generator in another language reads the JSON that the `ir` target writes.
 
 ## Versions
 
@@ -205,44 +209,52 @@ Two specifications with the same `contentHash` give the same files.
 ## Project layout
 
 ```text
-src/
-├── index.ts                  # What the package exports: the DSL and the compiler
-├── toolkit.ts                # The same and the parts it is made of, without a promise to keep them
-├── cli.ts                    # The command line
-├── cli/                      # Its parts: loading a module, type checking, `init`, failures as diagnostics
-├── core/
-│   ├── types.ts              # Types and fields, `t` and `f`
-│   ├── expr.ts               # Expressions, `e`
-│   ├── locale.ts             # Texts in several languages
-│   ├── naming.ts             # snake, kebab, camel and Pascal case, plurals, "did you mean"
-│   ├── diagnostics.ts        # What can be reported, and how it is written
-│   ├── origins.ts            # Where each part of an expanded specification was written
-│   ├── shape.ts              # Holds a value against a table of its properties
-│   └── shapes.ts             # Those tables, for what all levels share
-├── dsl/                      # The three levels, each compiled to the one below: see dsl/README.md
-│   ├── level-3-features/     # `features/` is the catalogue; `customize.ts` changes a feature
-│   ├── level-2-compact/      # `expand.ts` holds the conventions; `auto.ts` makes screens from fields
-│   └── level-1-spec/         # The full format, one file for each section
-├── compiler/
-│   ├── resolve.ts            # What a specification implies: trait fields, wire shapes, actions, addresses
-│   ├── scope.ts, value-types.ts  # What an expression can read, and what it gives
-│   ├── validate*.ts          # References, semantics, access, values, names and texts
-│   ├── ir.ts, system.ts      # `compileToIR` and `parseIR`; `compileSystem`
-│   ├── generator.ts          # The contract of a generator, and running several
-│   └── emit.ts               # Writing to disk, the manifest, leftovers
+src/                          # The package fullstack-dsl. Types only, in the same folders as the toolkit
+├── index.ts                  # All of them
+├── core/, dsl/, compiler/    # A specification at each level; the IR, what is resolved, a compiled system, a generator
+examples/
+├── package.json              # The package fullstack-dsl-toolkit
+├── toolkit/                  # An implementation of the types
+│   ├── index.ts              # What the package exports: the DSL and the compiler
+│   ├── internals.ts          # The same and the parts it is made of, without a promise to keep them
+│   ├── cli.ts                # The command line
+│   ├── cli/                  # Its parts: loading a module and generators, type checking, `init`, failures as diagnostics
+│   ├── core/
+│   │   ├── types.ts          # Fields, `t` and `f`
+│   │   ├── expr.ts           # Expressions, `e`
+│   │   ├── locale.ts         # Texts in several languages
+│   │   ├── naming.ts         # snake, kebab, camel and Pascal case, plurals, "did you mean"
+│   │   ├── diagnostics.ts    # How what is reported is written
+│   │   ├── origins.ts        # Where each part of an expanded specification was written
+│   │   ├── shape.ts          # Holds a value against a table of its properties
+│   │   └── shapes.ts         # Those tables, for what all levels share
+│   ├── dsl/                  # The three levels, each compiled to the one below: see dsl/README.md
+│   │   ├── level-3-features/ # `features/` is the catalogue; `customize.ts` changes a feature
+│   │   ├── level-2-compact/  # `expand.ts` holds the conventions; `auto.ts` makes screens from fields
+│   │   └── level-1-spec/     # The full format, one file for each section
+│   └── compiler/
+│       ├── resolve.ts        # What a specification implies: trait fields, wire shapes, actions, addresses
+│       ├── scope.ts, value-types.ts  # What an expression can read, and what it gives
+│       ├── validate*.ts      # References, semantics, access, values, names and texts
+│       ├── ir.ts, system.ts  # `compileToIR` and `parseIR`; `compileSystem`
+│       ├── generator.ts      # Running generators, and the one called `ir`
+│       └── emit.ts           # Writing to disk, the manifest, leftovers
 ├── generators/               # They read the IR only
 │   ├── sql/                  # `schema.ts`: the tables, whatever the database. `dialect.ts`: SQLite. `decimals.ts`: what a calculation is rounded to, there and in Go
 │   ├── openapi/
-│   └── go/
-│       ├── index.ts          # The files of the application, and its README
-│       ├── build.ts          # The IR as the model the runtime reads, and one template per view
-│       ├── api.ts            # Which operations the JSON API serves
-│       ├── exprsql.ts        # Expressions as SQL
-│       ├── patterns.ts, routes.ts  # What Go's regular expressions and router refuse
-│       ├── messages.ts       # The application's own texts, in en and nb
-│       └── runtime/          # Go code copied into every application as it is
-└── examples/                 # crm (level 3), helpdesk (levels 1 and 2), support (a system), invoicing, plane, calcom, ghost
-scripts/                      # Building the package, running the tests in groups
+│   ├── go/
+│   │   ├── index.ts          # The files of the application, and its README
+│   │   ├── build.ts          # The IR as the model the runtime reads, and one template per view
+│   │   ├── api.ts            # Which operations the JSON API serves
+│   │   ├── exprsql.ts        # Expressions as SQL
+│   │   ├── patterns.ts, routes.ts  # What Go's regular expressions and router refuse
+│   │   ├── messages.ts       # The application's own texts, in en and nb
+│   │   └── runtime/          # Go code copied into every application as it is
+│   ├── client/               # What a client in the browser is, whatever it is written in: `plan.ts`; its texts and its styles
+│   ├── elm/                  # The plan as an Elm value, and the Elm code that shows it in `runtime/`
+│   └── react/                # The same in TypeScript
+└── apps/                     # crm (level 3), helpdesk (levels 1 and 2), support (a system), invoicing, plane, calcom, ghost
+scripts/                      # Building the packages, running the tests in groups
 tests/                        # One file for each subject; `suites/` and `go/` are shared parts
 ```
 
@@ -250,11 +262,12 @@ In the Go runtime, `main.go` puts the server together; `config.go` reads the set
 
 The tests that hold the levels in place:
 
-- `levels.test.ts`: dependencies only point down, and problems climb back up.
+- `levels.test.ts`: `src` is types only, dependencies only point down, and problems climb back up.
 - `shape*.test.ts`, `malformed.test.ts`: specifications that are wrong in every way we could think of, none of which may throw.
 - `compact-types`, `system-types`, `type-messages`: the lines the editor must reject, and what it then says.
 - `mutation.test.ts`: every name in two examples misspelled in turn. Each must be noticed.
 - `go-*.test.ts`, `oss-*.test.ts`: applications built, started and used over HTTP.
+- `clients.test.ts`, `go-clients.test.ts`: the Elm and React clients compile, and the Go server answers all they ask for.
 - `docs.test.ts`: the examples in these pages, their links, and that everything is described.
 
 ## Where it is going
@@ -274,7 +287,8 @@ Building a running application from the format, and then writing [three existing
    - Grow the Go target: a user that can be referred to, custom commands, effect pipelines, jobs and the outbox, board and dashboard views
    - `generator-go-klar` (Go + `klar-go` backend resources, state machines, jobs, outbox)
    - `generator-elm-klar` (Elm + `Klar.*` views, `Klar.Entity` codecs, `Klar.Api` clients)
-   - `generator-react-ts` / `generator-rust-axum` (proving true multi-language portability)
+   - Grow the Elm and React clients: related lists, history, amounts of money in forms
+   - `generator-rust-axum`
    - Contract tests derived from the OpenAPI document.
 3. **Refine the DSL core**
    - Tighten compile-time cross-reference generics in `defineApp` (DTO `pick`/`omit`, view fields, `e.field(...)` paths). The compact form already checks names within an entity and across entities; expressions are checked by the validator only.

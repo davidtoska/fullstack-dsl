@@ -31,7 +31,7 @@ For the application that [the Go target](go-target.md) generates. The `README.md
 This needs Go 1.26 or later, on the machine that builds. The machine that runs it needs nothing.
 
 ```bash
-npx fullstack-dsl app.ts --targets go --out generated
+npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --targets go --out generated
 cd generated/app
 go build -o app .
 ./app -addr 127.0.0.1:8080 -db /var/lib/desk/app.db

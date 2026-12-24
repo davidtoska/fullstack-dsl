@@ -14,7 +14,7 @@ The vocabulary shared by all levels.
 A field is made with `f`. Its first argument holds the options of its kind and the [options all fields take](#options). `f.enum`, `f.ref`, `f.struct`, `f.list` and `f.map` take what they are of first, and the options second.
 
 ```ts complete
-import { defineCompactApp, defineEnum, f } from "fullstack-dsl";
+import { defineCompactApp, defineEnum, f } from "fullstack-dsl-toolkit";
 
 export default defineCompactApp({
   app: { id: "library", name: "Library", version: "0.1.0" },
@@ -141,7 +141,7 @@ Also `inverse`, `label` and `onDelete`. `onDelete` is best said on the field. `o
 Rules, guards and assigned values are written with `e`. The result is data and not a function, so that it can become SQL, or anything else ([why](architecture.md#principles)).
 
 ```ts complete
-import { e } from "fullstack-dsl";
+import { e } from "fullstack-dsl-toolkit";
 
 // The end is after the start.
 export const inOrder = e.gt(e.field("endsAt"), e.field("startsAt"));

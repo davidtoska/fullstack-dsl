@@ -18,7 +18,7 @@ export type AuthRequirement =
   | { readonly kind: "permission"; readonly permission: string; readonly featureFlag?: string }
   | { readonly kind: "expression"; readonly rule: Expr<boolean> };
 
-export type ErrorCategory = "validation" | "conflict" | "unauthorized" | "forbidden" | "notFound" | "rateLimited" | "domainRule" | "unavailable";
+export type ErrorCategory = (readonly ["validation", "conflict", "unauthorized", "forbidden", "notFound", "rateLimited", "domainRule", "unavailable"])[number];
 
 export interface DomainErrorDef {
   readonly code: string;

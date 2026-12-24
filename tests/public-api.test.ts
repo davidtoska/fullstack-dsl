@@ -10,7 +10,7 @@ test("the main entry offers these names, and no others", () => {
     "defineApp", "defineClient", "defineCompactApp", "defineCompactClient", "defineCompactServer", "defineCompactSystem",
     "defineEntity", "defineEnum", "defineFeature", "defineFeatureApp", "defineFeatureClient", "defineFeatureServer", "defineFeatureSystem",
     "defineHook", "defineServer", "defineStateMachine", "defineStruct", "defineSystem",
-    "dto", "e", "f", "features", "formatDiagnostics", "op", "parseIR", "resolveText", "runGenerators", "runSystemGenerators",
+    "dto", "e", "f", "features", "formatDiagnostics", "irGenerator", "op", "parseIR", "resolveText", "runGenerators", "runSystemGenerators",
     "stableStringify", "t", "validateApp", "view", "writeGeneratedFiles",
   ]);
 });

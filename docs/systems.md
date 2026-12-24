@@ -27,7 +27,7 @@ export const portal = defineCompactClient(supportServer, {
 At level 2, a service desk and a customer portal:
 
 ```ts complete
-import { defineCompactClient, defineCompactServer, defineCompactSystem, f } from "fullstack-dsl";
+import { defineCompactClient, defineCompactServer, defineCompactSystem, f } from "fullstack-dsl-toolkit";
 
 const server = defineCompactServer({
   app: { id: "support", name: "Support", version: "0.1.0" },
@@ -89,7 +89,7 @@ export default defineCompactSystem({ server, clients: { desk, portal } });
 At level 3 the server and the clients list features. A client names the features it shows, of those the server has:
 
 ```ts complete
-import { defineFeatureClient, defineFeatureServer, defineFeatureSystem, features } from "fullstack-dsl";
+import { defineFeatureClient, defineFeatureServer, defineFeatureSystem, features } from "fullstack-dsl-toolkit";
 
 const contacts = features.contacts();
 const tasks = features.tasks({ about: "Contact" });
@@ -124,7 +124,7 @@ At level 1, `defineServer` holds what `defineApp` does but for `ui`, and `define
 | 2 | Unknown roles, entities, fields and relations; an entity none of the client's roles can read; a form none of them can save; a start page or menu item the client does not show |
 | 1 | Unknown roles, permissions, operations and transitions; a field the operation's DTO does not carry; a route or view the client does not have |
 
-[`tests/system-types.test.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/tests/system-types.test.ts) holds the rejected lines. `compileSystem` checks the rest and gives one `AppIR` per client, all with the same server in them. [`src/examples/support/`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/support/system.ts) is a service desk and a customer portal on one server (level 2), [`src/examples/crm/system.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/crm/system.ts) an office and a field client (level 3).
+[`tests/system-types.test.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/tests/system-types.test.ts) holds the rejected lines. `compileSystem` checks the rest and gives one `AppIR` per client, all with the same server in them. [`examples/apps/support/`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/support/system.ts) is a service desk, a customer portal and an overview for the administrator on one server (level 2), [`examples/apps/crm/system.ts`](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/crm/system.ts) an office and a field client (level 3).
 
 Leaving a field out of a client does not protect it: access is decided by the server, and whoever may read a record can read every field its DTO carries, unless [the field asks for more](security.md#access-per-field).
 
@@ -133,7 +133,7 @@ Leaving a field out of a client does not protect it: access is decided by the se
 The `go` target turns a system into one program with one database. Each client has its own pages under its own address, `/desk/` and `/portal/`; `/` leads a signed-in user to a client made for them and offers everyone else the choice.
 
 ```bash
-npm run demo:support    # Build, start and seed the two clients at http://127.0.0.1:8080 (needs Go)
+npm run demo:support    # Build, start and seed the three clients at http://127.0.0.1:8080 (needs Go)
 ```
 
 - **Signing in is shared.** One account and one session cover every client. A client lets in only its `roles`; anyone else gets a 403 and a link to the client that is theirs.
@@ -143,6 +143,26 @@ npm run demo:support    # Build, start and seed the two clients at http://127.0.
 
 The command line takes a system like any application: `sqlite` and `openapi` are written once, `ir` once per client. A generator says whether it can take a system through `TargetGenerator.system`; run them with `runSystemGenerators(system, [...])`.
 
+## Clients of their own
+
+The pages above come from the Go server itself. The targets `elm` and `react` write an application for the browser for each client instead, which talks to the same server through its [JSON API](go-target.md#the-json-api):
+
+```bash
+npm run demo:support -- --clients elm     # Three Elm applications and one Go server (needs Go and Elm 0.19.3)
+npm run demo:support -- --clients react   # The same three in React and TypeScript (needs Go)
+```
+
+The server is at port 8080, and the clients at 9001, 9002 and 9003. In your own project:
+
+```bash
+npx fullstack-dsl system.ts --generators fullstack-dsl-toolkit/generators --targets go,elm
+```
+
+- Each client gets a folder, such as `elm/desk/`, with a README that says how to build it. A folder of files is all it is; any web server will do.
+- `config.js` says where the server is. It is written once, and is yours after that. The server must let the client in, with `-api-origins`, and both must be on the same site, since the session is a cookie.
+- Both do the same: signing in, lists with search and filters, the page of a record, its transitions, and forms. They leave out boards, dashboards, related lists, history, and amounts of money in forms, and say so (`CLIENT_…` in [diagnostics.md](diagnostics.md#the-clients)). Signing up, members and passwords are on the server's own pages.
+- What the clients have in common is worked out once, in `examples/generators/client/plan.ts`. That is the place to begin for a client in another language.
+
 ## Not there yet
 
-The clients are server-rendered web pages: `platform` is recorded but does not change what is generated, and every client uses the same stylesheet. A client of another kind, such as a mobile app, is built by hand against the [JSON API](go-target.md#the-json-api).
+`platform` is recorded but does not change what is generated, and every client uses the same stylesheet. A client for a phone's own app store is built by hand against the JSON API.

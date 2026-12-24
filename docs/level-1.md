@@ -17,7 +17,7 @@ At level 1 everything is written out: what is stored, what is sent, what can be 
 One entity, written out in full:
 
 ```ts complete
-import { defineApp, defineEntity, dto, e, f, op, view } from "fullstack-dsl";
+import { defineApp, defineEntity, dto, e, f, op, view } from "fullstack-dsl-toolkit";
 
 export default defineApp({
   app: { id: "bookings", name: "Bookings", version: "0.1.0" },
@@ -100,7 +100,7 @@ export default defineApp({
 });
 ```
 
-`npx fullstack-dsl app.ts --print spec` shows any application of level 2 or 3 in this form. It is the quickest way to see how something is written.
+`npx fullstack-dsl app.ts --generators fullstack-dsl-toolkit/generators --print spec` shows any application of level 2 or 3 in this form. It is the quickest way to see how something is written.
 
 ## The sections
 
@@ -195,6 +195,6 @@ A route has `path`, `view`, `params`, `permission` and `title`. The menu, `navig
 
 ## Larger examples
 
-- [The helpdesk](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/helpdesk/app.ts), which the Go demo runs.
-- [Invoicing](https://github.com/davidtoska/fullstack-dsl/blob/main/src/examples/invoicing/app.ts): a complete multi-tenant specification with entities, relations, DTOs, state machine transitions, roles and row rules, idempotent commands, background jobs, cron schedules, webhooks, and views. It has one database per tenant, so the Go target does not take it.
+- [The helpdesk](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/helpdesk/app.ts), which the Go demo runs.
+- [Invoicing](https://github.com/davidtoska/fullstack-dsl/blob/main/examples/apps/invoicing/app.ts): a complete multi-tenant specification with entities, relations, DTOs, state machine transitions, roles and row rules, idempotent commands, background jobs, cron schedules, webhooks, and views. It has one database per tenant, so the Go target does not take it.
 - [Three open-source applications](comparisons.md#three-open-source-applications).

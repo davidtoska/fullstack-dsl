@@ -18,20 +18,21 @@ export type PrimaryKeyStrategy =
   | { readonly kind: "natural"; readonly field: string }
   | { readonly kind: "composite"; readonly fields: readonly [string, string, ...string[]] };
 
-export type EntityTrait =
-  | "timestamps"
-  | "versioned"
-  | "archivable"
-  | "tenantScoped"
-  | "sharedAcrossTenants"
-  | "owned"
-  | "auditable"
-  | "ordered"
-  | "commentable"
-  | "attachable"
-  | "taggable";
+export type EntityTrait = (readonly [
+  "timestamps",
+  "versioned",
+  "archivable",
+  "tenantScoped",
+  "sharedAcrossTenants",
+  "owned",
+  "auditable",
+  "ordered",
+  "commentable",
+  "attachable",
+  "taggable",
+])[number];
 
-export type RelationCardinality = "belongsTo" | "hasMany" | "hasOne" | "manyToMany";
+export type RelationCardinality = (readonly ["belongsTo", "hasMany", "hasOne", "manyToMany"])[number];
 
 export interface RelationDef {
   readonly kind: RelationCardinality;
