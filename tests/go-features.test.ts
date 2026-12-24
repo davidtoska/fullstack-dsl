@@ -56,6 +56,6 @@ test("a contact's page shows the deals, the tasks and the notes about the contac
     assert.ok(!app.log().includes("panic"), app.log());
   } finally {
     await app?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });

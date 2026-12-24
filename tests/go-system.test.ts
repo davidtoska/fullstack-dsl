@@ -92,7 +92,7 @@ describe("one generated server with two clients", { skip: go === undefined ? "Go
   });
   after(async () => {
     await app?.stop();
-    if (dir !== "") rmSync(dir, { recursive: true, force: true });
+    if (dir !== "") rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   test("the front door offers the clients, and leads whoever is signed in to theirs", async () => {
@@ -235,6 +235,6 @@ test("the level 3 system builds and starts as well", { skip: go === undefined ? 
     assert.equal((await viewer.get("/field/tasks/new")).status, 404);
   } finally {
     await app?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
