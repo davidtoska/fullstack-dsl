@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import type { AppSpec } from "../../src/index.ts";
+import type { AppSpec } from "../../examples/toolkit/index.ts";
 import {
   Browser,
   buttons,
@@ -25,8 +25,8 @@ import {
   tableRows,
   type Page,
   type RunningApp,
-} from "../../src/examples/helpdesk/harness.ts";
-import { loadDemoData, seedDemo, signIn, type DemoUser } from "../../src/examples/helpdesk/seed.ts";
+} from "../../examples/apps/helpdesk/harness.ts";
+import { loadDemoData, seedDemo, signIn, type DemoUser } from "../../examples/apps/helpdesk/seed.ts";
 
 /**
  * The generated Go application, built and run for real.

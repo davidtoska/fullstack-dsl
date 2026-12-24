@@ -67,8 +67,8 @@ jobs:
           cache: npm
       - uses: actions/setup-go@v6
         with:
-          go-version-file: src/generators/go/runtime/go.mod
-          cache-dependency-path: src/generators/go/runtime/go.sum
+          go-version-file: examples/generators/go/runtime/go.mod
+          cache-dependency-path: examples/generators/go/runtime/go.sum
       # Without Go these tests are skipped; here that has to be a failure.
       - run: go version
       - run: npm ci

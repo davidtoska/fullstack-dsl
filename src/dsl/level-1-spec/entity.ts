@@ -2,6 +2,8 @@ import type { Expr } from "../../core/expr.ts";
 import type { LocalizedText } from "../../core/locale.ts";
 import type { DeleteBehavior, FieldMap, InferFieldsShape } from "../../core/types.ts";
 
+export type { DeleteBehavior } from "../../core/types.ts";
+
 /**
  * Persistence and domain entity definitions.
  *
@@ -16,30 +18,20 @@ export type PrimaryKeyStrategy =
   | { readonly kind: "natural"; readonly field: string }
   | { readonly kind: "composite"; readonly fields: readonly [string, string, ...string[]] };
 
-/**
- * Built-in declarative entity traits.
- * Generators materialize these into the target storage schema, audit hooks,
- * concurrency checks, and API metadata envelopes.
- */
-export const ENTITY_TRAITS = [
-  "timestamps", // createdAt, createdBy, updatedAt, updatedBy
-  "versioned", // monotonic version number for optimistic concurrency (409 conflicts)
-  "archivable", // soft-delete / archive lifecycle (archivedAt, archivedBy)
-  "tenantScoped", // strict multi-tenant data isolation
-  "sharedAcrossTenants", // deliberately the same rows for every tenant (reference data such as countries)
-  "owned", // ownerId (+ optional team/department scoping)
-  "auditable", // structured field-diff audit log on every write
-  "ordered", // explicit user-controlled sort position
-  "commentable", // supports threaded comments
-  "attachable", // supports file attachments
-  "taggable", // supports tenant-scoped tags
-] as const;
-export type EntityTrait = (typeof ENTITY_TRAITS)[number];
+export type EntityTrait =
+  | "timestamps"
+  | "versioned"
+  | "archivable"
+  | "tenantScoped"
+  | "sharedAcrossTenants"
+  | "owned"
+  | "auditable"
+  | "ordered"
+  | "commentable"
+  | "attachable"
+  | "taggable";
 
-export const RELATION_KINDS = ["belongsTo", "hasMany", "hasOne", "manyToMany"] as const;
-export type RelationCardinality = (typeof RELATION_KINDS)[number];
-
-export type { DeleteBehavior } from "../../core/types.ts";
+export type RelationCardinality = "belongsTo" | "hasMany" | "hasOne" | "manyToMany";
 
 export interface RelationDef {
   readonly kind: RelationCardinality;
@@ -145,15 +137,3 @@ export interface EntityDef<
 export type InferEntityShape<E extends EntityDef> = InferFieldsShape<E["fields"]> & {
   readonly id: string;
 };
-
-export function defineEntity<
-  const TFields extends FieldMap,
-  const TRelations extends Readonly<Record<string, RelationDef>> = Readonly<Record<string, never>>,
->(
-  spec: Omit<EntityDef<TFields, TRelations, keyof TFields & string>, "kind">,
-): EntityDef<TFields, TRelations, keyof TFields & string> {
-  return {
-    kind: "entity",
-    ...spec,
-  };
-}

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { crmSystem } from "../src/examples/crm/system.ts";
-import { desk } from "../src/examples/support/clients/desk.ts";
-import { portal } from "../src/examples/support/clients/portal.ts";
-import { supportServer } from "../src/examples/support/server.ts";
-import { supportSystem } from "../src/examples/support/system.ts";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { sqliteGenerator } from "../src/generators/sql/index.ts";
-import { compileSystem, defineCompactSystem, defineFeatureSystem, features, formatDiagnostics, runGenerators, stableStringify, type CompactClient, type Diagnostic, type SystemSpec } from "../src/index.ts";
+import { crmSystem } from "../examples/apps/crm/system.ts";
+import { desk } from "../examples/apps/support/clients/desk.ts";
+import { portal } from "../examples/apps/support/clients/portal.ts";
+import { supportServer } from "../examples/apps/support/server.ts";
+import { supportSystem } from "../examples/apps/support/system.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { sqliteGenerator } from "../examples/generators/sql/index.ts";
+import { compileSystem, defineCompactSystem, defineFeatureSystem, features, formatDiagnostics, runGenerators, stableStringify, type CompactClient, type Diagnostic, type SystemSpec } from "../examples/toolkit/index.ts";
 import { base } from "./helpers.ts";
 
 const compiled = (system: SystemSpec) => {

@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { Browser, choices, compileGoApp, errors, findGo, flash, generateGoApp, links, listed, mainText, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { Browser, choices, compileGoApp, errors, findGo, flash, generateGoApp, links, listed, mainText, startApp, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 
 const go = findGo();
 const skip = go === undefined ? "Go is not installed" : false;

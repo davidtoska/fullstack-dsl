@@ -3,8 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Browser, compileGoApp, findGo, generateGoApp, startApp, tableRows, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { defineCompactApp, e, f } from "../src/index.ts";
+import { Browser, compileGoApp, findGo, generateGoApp, startApp, tableRows, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { defineCompactApp, e, f } from "../examples/toolkit/index.ts";
 import { Client, contractOf, discard, errorsOf } from "./suites/api-client.ts";
 
 const go = findGo();

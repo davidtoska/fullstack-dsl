@@ -3,9 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { helpdeskCompact } from "../src/examples/helpdesk/compact.ts";
-import { Browser, compileGoApp, findGo, generateGoApp, listed, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { loadDemoData, seedDemo, type DemoUser } from "../src/examples/helpdesk/seed.ts";
+import { helpdeskCompact } from "../examples/apps/helpdesk/compact.ts";
+import { Browser, compileGoApp, findGo, generateGoApp, listed, startApp, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { loadDemoData, seedDemo, type DemoUser } from "../examples/apps/helpdesk/seed.ts";
 import { Client, contractOf, discard, errorsOf, ORIGIN, type Answer, type Json } from "./suites/api-client.ts";
 
 /**

@@ -4,15 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import { runSystemGenerators } from "../src/compiler/generator.ts";
-import { crmSystem } from "../src/examples/crm/system.ts";
-import { Browser, buttons, compileGoApp, findGo, flash, formAction, formValues, generateGoSystem, links, listed, mainText, startApp, tableRows, type Page, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { desk } from "../src/examples/support/clients/desk.ts";
-import { portal } from "../src/examples/support/clients/portal.ts";
-import { supportServer } from "../src/examples/support/server.ts";
-import { supportSystem } from "../src/examples/support/system.ts";
-import { builtinGenerators, goGenerator, sqliteGenerator } from "../src/generators/index.ts";
-import { compileSystem, defineCompactSystem, type SystemSpec, type TargetGenerator } from "../src/index.ts";
+import { runSystemGenerators } from "../examples/toolkit/compiler/generator.ts";
+import { crmSystem } from "../examples/apps/crm/system.ts";
+import { Browser, buttons, compileGoApp, findGo, flash, formAction, formValues, generateGoSystem, links, listed, mainText, startApp, tableRows, type Page, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { desk } from "../examples/apps/support/clients/desk.ts";
+import { portal } from "../examples/apps/support/clients/portal.ts";
+import { supportServer } from "../examples/apps/support/server.ts";
+import { supportSystem } from "../examples/apps/support/system.ts";
+import { exampleGenerators, goGenerator, sqliteGenerator } from "../examples/generators/index.ts";
+import { compileSystem, defineCompactSystem, type SystemSpec, type TargetGenerator } from "../examples/toolkit/index.ts";
 
 const generate = (system: SystemSpec, generators: readonly TargetGenerator[]) => {
   const compiled = compileSystem(system);
@@ -22,7 +22,7 @@ const generate = (system: SystemSpec, generators: readonly TargetGenerator[]) =>
 
 describe("Generating from a system", () => {
   test("every built-in target takes one, and writes the server's files once", () => {
-    const { files, diagnostics } = generate(supportSystem, Object.values(builtinGenerators));
+    const { files, diagnostics } = generate(supportSystem, Object.values(exampleGenerators));
     assert.deepEqual(diagnostics.filter((d) => d.severity === "error"), []);
     const paths = files.map((f) => f.path);
     assert.equal(new Set(paths).size, paths.length);

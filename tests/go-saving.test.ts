@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import { Browser, choices, compileGoApp, errors, findGo, flash, formValues, generateGoApp, hidden, isDisabled, mainText, startApp, textOf, type FormFields, type Page, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { messagesFor } from "../src/generators/go/messages.ts";
-import { defineCompactApp, defineEnum, f, type AppSpec } from "../src/index.ts";
+import { Browser, choices, compileGoApp, errors, findGo, flash, formValues, generateGoApp, hidden, isDisabled, mainText, startApp, textOf, type FormFields, type Page, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { messagesFor } from "../examples/generators/go/messages.ts";
+import { defineCompactApp, defineEnum, f, type AppSpec } from "../examples/toolkit/index.ts";
 import { Client, contractOf, discard, errorsOf, type Json } from "./suites/api-client.ts";
 
 /**

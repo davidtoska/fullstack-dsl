@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { supportServer } from "../src/examples/support/server.ts";
+import { supportServer } from "../examples/apps/support/server.ts";
 import {
   defineClient,
   defineCompactClient,
@@ -15,7 +15,7 @@ import {
   f,
   features,
   op,
-} from "../src/index.ts";
+} from "../examples/toolkit/index.ts";
 
 /**
  * What the editor catches when a client is written against a server.

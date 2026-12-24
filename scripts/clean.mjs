@@ -1,7 +1,5 @@
 // Removes what the last build wrote, so that a file that was renamed or removed
-// in src/ does not live on in the package. Anything else in dist/ is left alone.
+// does not live on in the package. Takes the folder, when it is not dist/.
 import { rmSync } from "node:fs";
 
-for (const entry of ["compiler", "core", "dsl", "generators", "cli", "cli.js", "cli.d.ts", "index.js", "index.d.ts", "toolkit.js", "toolkit.d.ts"]) {
-  rmSync(new URL(`../dist/${entry}`, import.meta.url), { recursive: true, force: true });
-}
+rmSync(new URL(`../${process.argv[2] ?? "dist"}`, import.meta.url), { recursive: true, force: true });

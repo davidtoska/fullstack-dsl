@@ -3,9 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { Browser, compileGoApp, findGo, generateGoApp, generateGoSystem, listed, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
-import { supportSystem } from "../src/examples/support/system.ts";
+import { Browser, compileGoApp, findGo, generateGoApp, generateGoSystem, listed, startApp, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
+import { supportSystem } from "../examples/apps/support/system.ts";
 import { Client, contractOf, discard, errorsOf } from "./suites/api-client.ts";
 
 /**

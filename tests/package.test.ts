@@ -91,7 +91,7 @@ describe("the package", () => {
   });
 
   it("has the Go runtime, file by file", () => {
-    const runtime = join(root, "src/generators/go/runtime");
+    const runtime = join(root, "examples/generators/go/runtime");
     const files = readdirSync(runtime, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
     assert.ok(files.length > 10);
     for (const entry of files) {

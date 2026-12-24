@@ -2,17 +2,7 @@ import type { Expr } from "../../core/expr.ts";
 import type { LocalizedText } from "../../core/locale.ts";
 import type { FieldDef, FieldMap } from "../../core/types.ts";
 
-/**
- * Data Transfer Object (DTO) definitions.
- *
- * DTOs explicitly decouple API contracts and UI shapes from persistence models.
- * Two authoring styles are supported:
- * 1. Projected DTOs: derived from an Entity via pick/omit + relation includes + computed fields.
- * 2. Standalone DTOs: arbitrary structured payloads (command inputs, dashboard stats, webhook bodies).
- */
-
-export const DTO_DIRECTIONS = ["read", "write", "bidirectional"] as const;
-export type DtoDirection = (typeof DTO_DIRECTIONS)[number];
+export type DtoDirection = "read" | "write" | "bidirectional";
 
 export interface RelationIncludeDef {
   /** Target DTO name used to serialize the included relation. */
@@ -73,32 +63,3 @@ export type NamedProjection<
   readonly sourceEntity: TEntity;
   readonly names?: { readonly pick: TPick; readonly omit: TOmit; readonly rename: TRename; readonly extra: TExtra };
 };
-
-export const dto = {
-  fromEntity<
-    const TEntity extends string,
-    const TPick extends string = never,
-    const TOmit extends string = never,
-    const TRename extends Readonly<Record<string, string>> = Readonly<Record<never, string>>,
-    TInclude extends string = never,
-    TComputed extends string = never,
-    TExtra extends string = never,
-  >(
-    spec: Omit<ProjectedDtoDef, "kind" | "sourceEntity" | "pick" | "omit" | "rename" | "include" | "computed" | "extraFields"> & {
-      readonly sourceEntity: TEntity;
-      readonly pick?: readonly TPick[];
-      readonly omit?: readonly TOmit[];
-      readonly rename?: TRename;
-      readonly include?: Readonly<Record<TInclude, RelationIncludeDef>>;
-      readonly computed?: Readonly<Record<TComputed, ComputedDtoFieldDef>>;
-      readonly extraFields?: Readonly<Record<TExtra, FieldDef>>;
-    },
-  ): NamedProjection<TEntity, NoInfer<TPick>, NoInfer<TOmit>, NoInfer<TRename>, NoInfer<TInclude | TComputed | TExtra>> {
-    return { kind: "projectedDto", ...spec };
-  },
-  define<const TFields extends FieldMap>(
-    spec: Omit<StandaloneDtoDef<TFields>, "kind">,
-  ): StandaloneDtoDef<TFields> {
-    return { kind: "standaloneDto", ...spec };
-  },
-} as const;

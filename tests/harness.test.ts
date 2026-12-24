@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formValues, isDisabled, shownValue, type Page } from "../src/examples/helpdesk/harness.ts";
+import { formValues, isDisabled, shownValue, type Page } from "../examples/apps/helpdesk/harness.ts";
 
 /**
  * The tests of the generated application drive it with a browser of our own.

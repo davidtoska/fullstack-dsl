@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { Browser, compileGoApp, errors, findGo, generateGoApp, hidden, links, startApp, type Page, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import type { AppSpec } from "../src/index.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { Browser, compileGoApp, errors, findGo, generateGoApp, hidden, links, startApp, type Page, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import type { AppSpec } from "../examples/toolkit/index.ts";
 import { compile } from "./helpers.ts";
 import { Client, contractOf, discard, type Json } from "./suites/api-client.ts";
 

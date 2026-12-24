@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { IR_VERSION, MANIFEST_FILE, runGenerators, writeGeneratedFiles, type AppIR, type GeneratedFile, type TargetGenerator } from "../src/toolkit.ts";
-import { builtinGenerators } from "../src/generators/index.ts";
+import { IR_VERSION, MANIFEST_FILE, runGenerators, writeGeneratedFiles, type AppIR, type GeneratedFile, type TargetGenerator } from "../examples/toolkit/internals.ts";
+import { exampleGenerators } from "../examples/generators/index.ts";
 import { base, compile } from "./helpers.ts";
 
 function tempDir(t: TestContext): string {
@@ -63,7 +63,7 @@ test("all built-in generators emit distinct files that round-trip through disk",
   const result = runGenerators(
     compile(base),
     ["ir", "sqlite", "openapi"].flatMap((id) => {
-      const generator = builtinGenerators[id];
+      const generator = exampleGenerators[id];
       return generator ? [{ generator }] : [];
     }),
   );
@@ -228,6 +228,6 @@ test("what several targets have to say is said once, and files know their target
 
 test("generators refuse an IR of another version instead of misreading it", () => {
   const { resolved: _resolved, ...old } = compile(base);
-  const bundle = runGenerators({ ...old, irVersion: "0.1.0" } as unknown as AppIR, [{ generator: builtinGenerators["sqlite"] as TargetGenerator }]);
+  const bundle = runGenerators({ ...old, irVersion: "0.1.0" } as unknown as AppIR, [{ generator: exampleGenerators["sqlite"] as TargetGenerator }]);
   assert.deepEqual([bundle.files.length, bundle.diagnostics.map((d) => [d.severity, d.code])], [0, [["error", "IR_VERSION_UNSUPPORTED"]]]);
 });

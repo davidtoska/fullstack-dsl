@@ -1,0 +1,1 @@
+export type { OneOf, Mistake, Entities, EntityNames, Own, Shown, Access, Verbs, FieldRules, Relations, Lists, CheckField, CheckRelation, CheckItems, CheckRelatedLists, CheckEntity, CheckCan, CheckCompactApp } from "../../../../src/dsl/level-2-compact/check.ts";

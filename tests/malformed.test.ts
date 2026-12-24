@@ -15,7 +15,7 @@ import {
   t as typedT,
   view as typedView,
   type Diagnostic,
-} from "../src/index.ts";
+} from "../examples/toolkit/index.ts";
 
 /**
  * What is not a specification is answered with diagnostics, never with a throw.

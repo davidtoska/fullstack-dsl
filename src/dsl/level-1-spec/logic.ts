@@ -161,13 +161,3 @@ export interface CustomHookDef {
   /** Hint for target generators (e.g. interface/port module name). */
   readonly portName?: string;
 }
-
-export function defineStateMachine<const TState extends string, const TAction extends string>(
-  spec: Omit<StateMachineDef<TState>, "kind" | "transitions"> & { readonly transitions: readonly (Omit<TransitionDef<TState>, "action"> & { readonly action: TAction })[] },
-): StateMachineDef<TState> & { readonly transitions: readonly { readonly action: TAction }[] } {
-  return { kind: "stateMachine", ...spec };
-}
-
-export function defineHook(spec: Omit<CustomHookDef, "kind">): CustomHookDef {
-  return { kind: "customHook", ...spec };
-}

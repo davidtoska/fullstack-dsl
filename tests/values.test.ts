@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defineEntity, dto, e, f, op, type AppSpec, type Expr, type FieldDef } from "../src/index.ts";
-import { resolveModel } from "../src/toolkit.ts";
+import { defineEntity, dto, e, f, op, type AppSpec, type Expr, type FieldDef } from "../examples/toolkit/index.ts";
+import { resolveModel } from "../examples/toolkit/internals.ts";
 import { base, diagnose, expectClean, expectDiagnostic, Project, Task, taskFields, taskRelations, taskWith, withApp } from "./helpers.ts";
 
 /**

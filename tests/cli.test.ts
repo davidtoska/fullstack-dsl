@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -10,9 +10,16 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "fullstack-dsl-cli-"));
-after(() => rmSync(dir, { recursive: true, force: true }));
+const links = ["src", "examples"].map((name) => join(dir, "library", name));
+after(() => {
+  // The links first, so that what they lead to is never within reach.
+  for (const link of links) unlinkSync(link);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
 // By link, because a specification elsewhere on Windows may be on another drive than the library.
-symlinkSync(join(root, "src"), join(dir, "library"), "junction");
+mkdirSync(join(dir, "library"));
+for (const link of links) symlinkSync(join(root, basename(link)), link, "junction");
+const GENERATORS = ["--generators", join(root, "examples/generators/index.ts")];
 writeFileSync(join(dir, "package.json"), '{ "type": "module" }');
 
 interface Run {
@@ -23,7 +30,7 @@ interface Run {
 
 const cli = (...args: string[]): Promise<Run> =>
   new Promise((done) => {
-    execFile(process.execPath, [join(root, "src/cli.ts"), ...args], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 26 }, (failure, stdout, stderr) => done({ code: failure === null ? 0 : Number(failure.code), stdout, stderr }));
+    execFile(process.execPath, [join(root, "examples/toolkit/cli.ts"), ...(args[0] === "init" ? [] : GENERATORS), ...args], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 26 }, (failure, stdout, stderr) => done({ code: failure === null ? 0 : Number(failure.code), stdout, stderr }));
   });
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the document is read as a consumer would */
@@ -37,7 +44,7 @@ const write = (name: string, content: string): string => {
   return name;
 };
 
-const compact = (entity: string, more = ""): string => `import { defineCompactApp, f } from "./library/index.ts";
+const compact = (entity: string, more = ""): string => `import { defineCompactApp, f } from "./library/examples/toolkit/index.ts";
 
 export default defineCompactApp({
   app: { id: "shop", name: "Shop", version: "0.1.0" },
@@ -100,7 +107,7 @@ describe("checking and generating", { concurrency: 4 }, () => {
   it("checks what the targets can build, without writing", async () => {
     const plain = await cli(good, "--check");
     assert.equal(plain.code, 0);
-    assert.match(plain.stdout, /Checked for ir, sqlite, openapi: .*Nothing was written\.\nNot checked for go;/);
+    assert.match(plain.stdout, /Checked for ir, openapi, sqlite: .*Nothing was written\.\nNot checked for elm, go, react;/);
     assert.equal(existsSync(join(dir, "generated")), false);
 
     const { code, document } = await report(write("no-admin.ts", compact("Product", "no admin")), "--check", "--targets", "go");
@@ -138,7 +145,7 @@ describe("checking and generating", { concurrency: 4 }, () => {
   });
 
   it("takes a system, and prints only problems with --quiet", async () => {
-    const { document } = await report(join(root, "src/examples/crm/system.ts"), "--check", "--targets", "ir,go");
+    const { document } = await report(join(root, "examples/apps/crm/system.ts"), "--check", "--targets", "ir,go");
     assert.deepEqual(document.app, { id: "crm", level: 3, clients: ["office", "field"] });
     const quiet = await cli(good, "--check", "--quiet", "--targets", "ir");
     assert.deepEqual(quiet, { code: 0, stdout: "", stderr: "" });
@@ -173,10 +180,10 @@ describe("checking and generating", { concurrency: 4 }, () => {
 });
 
 describe("printing the level below", { concurrency: 4 }, () => {
-  const crm = join(root, "src/examples/crm/app.ts");
+  const crm = join(root, "examples/apps/crm/app.ts");
 
   it("shows level 3 as level 2, and either as level 1", async () => {
-    const [level2, level1, system] = await Promise.all([cli(crm, "--print", "compact"), cli(crm, "--print", "spec"), cli(join(root, "src/examples/crm/system.ts"), "--print", "compact")]);
+    const [level2, level1, system] = await Promise.all([cli(crm, "--print", "compact"), cli(crm, "--print", "spec"), cli(join(root, "examples/apps/crm/system.ts"), "--print", "compact")]);
     assert.equal(level2.code, 0, level2.stderr);
     const app = JSON.parse(level2.stdout);
     assert.deepEqual(Object.keys(app.entities), ["Contact", "Organization", "Deal", "Task", "Note"]);
@@ -187,13 +194,13 @@ describe("printing the level below", { concurrency: 4 }, () => {
 
   it("is itself a specification at that level", async () => {
     const { stdout } = await cli(crm, "--print", "compact");
-    write("lowered.ts", `import { defineCompactApp } from "./library/index.ts";\nexport default defineCompactApp(${stdout.trim()} as never);\n`);
+    write("lowered.ts", `import { defineCompactApp } from "./library/examples/toolkit/index.ts";\nexport default defineCompactApp(${stdout.trim()} as never);\n`);
     const [before, lowered] = await Promise.all([report(crm, "--check"), report("lowered.ts", "--check")]);
     assert.equal(lowered.document.contentHash, before.document.contentHash);
   });
 
   it("has nothing between level 1 and itself", async () => {
-    const { code, stdout, stderr } = await cli(join(root, "src/examples/invoicing/app.ts"), "--print", "compact");
+    const { code, stdout, stderr } = await cli(join(root, "examples/apps/invoicing/app.ts"), "--print", "compact");
     assert.deepEqual([code, stdout], [2, ""]);
     assert.match(stderr, /written at level 1[^]*--print spec/);
   });
@@ -204,7 +211,7 @@ describe("a specification that cannot be loaded", { concurrency: 4 }, () => {
     ["an error of syntax", "export const a = 1;\nconst b = = 2;\n", ":2:11", /Expression expected/],
     ["TypeScript that is more than types", "\nenum X { A }\n", ":2:1", /enum is not supported/],
     ["a name declared twice", "const b = 2;\nconst b = 3;\n", ":2:7", /already been declared/],
-    ["an import that has no such name", 'import { nope } from "./library/index.ts";\n', ":1:10", /does not provide an export named 'nope'/],
+    ["an import that has no such name", 'import { nope } from "./library/examples/toolkit/index.ts";\n', ":1:10", /does not provide an export named 'nope'/],
     ["an import of nothing", '\nimport { nope } from "./missing.ts";\n', ":2:22", /Cannot find module/],
     ["a package that is not installed", 'import { nope } from "not-installed";\n', ":1:22", /Cannot find package 'not-installed'/],
     ["an error of its own", "const a: any = undefined;\n\nexport default a.b;\n", ":3:18", /TypeError: Cannot read properties of undefined/],
@@ -230,7 +237,7 @@ describe("a specification that cannot be loaded", { concurrency: 4 }, () => {
 
   it("an error inside a define function: names the author's line, not the library's", async () => {
     // Something no checking of what was given can foresee: an object that throws when it is looked at.
-    write("throws.ts", 'import { defineCompactApp } from "./library/index.ts";\n\nconst mine = () => { throw new Error("mine"); }; const app = new Proxy({}, { get: mine, has: mine, ownKeys: mine });\nexport default defineCompactApp(app as never);\n');
+    write("throws.ts", 'import { defineCompactApp } from "./library/examples/toolkit/index.ts";\n\nconst mine = () => { throw new Error("mine"); }; const app = new Proxy({}, { get: mine, has: mine, ownKeys: mine });\nexport default defineCompactApp(app as never);\n');
     const { code, document } = await report("throws.ts", "--check");
     assert.equal(code, 3);
     assert.equal(document.diagnostics[0].path, "throws.ts:3:28");
@@ -241,7 +248,7 @@ describe("a specification that cannot be loaded", { concurrency: 4 }, () => {
   it("a project of the other kind of modules: says what to write in package.json", async () => {
     mkdirSync(join(dir, "commonjs"));
     write("commonjs/package.json", '{ "type": "commonjs" }');
-    write("commonjs/app.ts", 'import { join } from "node:path";\nexport default join;\n');
+    write("commonjs/app.ts", 'import { basename, join } from "node:path";\nexport default join;\n');
     const { code, document } = await report("commonjs/app.ts", "--check");
     assert.deepEqual([code, document.diagnostics[0].code], [3, "SPEC_LOAD_FAILED"]);
     assert.match(document.diagnostics[0].hint, /"type": "module"/);
@@ -335,7 +342,7 @@ describe("usage", { concurrency: 4 }, () => {
       [["good.ts", "--out", ""], /names no folder/],
       [["good.ts", "bad.ts", "--check"], /Unexpected argument "bad\.ts"/],
       [["good.ts", "--targets", ""], /names no target/],
-      [["good.ts", "--targets", "toString"], /Unknown target "toString"\.[^]*Available: ir, sqlite, openapi, go/],
+      [["good.ts", "--targets", "toString"], /Unknown target "toString"\.[^]*Available: ir, elm, go, openapi, react, sqlite/],
       [["good.ts", "--print", "ir"], /--print takes compact or spec, not "ir"/],
       [["good.ts", "--level", "2"], /an option of init only/],
       [["init"], /init needs the folder/],

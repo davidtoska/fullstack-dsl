@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { Browser, compileGoApp, findGo, formValues, generateGoApp, mainText, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { defineCompactApp, e, f } from "../src/index.ts";
+import { Browser, compileGoApp, findGo, formValues, generateGoApp, mainText, startApp, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { defineCompactApp, e, f } from "../examples/toolkit/index.ts";
 import { Client, contractOf, discard, errorsOf } from "./suites/api-client.ts";
 
 /** What the database works out, and keys that people choose, in the running application. */

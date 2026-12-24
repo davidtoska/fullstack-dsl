@@ -1,6 +1,6 @@
 import type { Expr } from "../../core/expr.ts";
 import type { I18nConfig, LocalizedText } from "../../core/locale.ts";
-import type { EnumDef, FieldDef, FieldMap, SemanticTone, StructDef } from "../../core/types.ts";
+import type { EnumDef, FieldMap, SemanticTone, StructDef } from "../../core/types.ts";
 import type { DomainErrorDef, OperationDef } from "../level-1-spec/api.ts";
 import type { AppMetadata } from "../level-1-spec/app.ts";
 import type { AsyncConfig } from "../level-1-spec/async.ts";
@@ -149,13 +149,8 @@ export interface CompactRelated {
   readonly columns: readonly (string | ColumnDef)[];
 }
 
-// ---------------------------------------------------------------------------
-// Entity
-// ---------------------------------------------------------------------------
-
-export const SCREEN_MODES = ["auto", "written"] as const;
 /** Whether an entity's screens follow from its fields, or are only those written out. */
-export type ScreenMode = (typeof SCREEN_MODES)[number];
+export type ScreenMode = "auto" | "written";
 
 export interface CompactEntity {
   // -- The data, as in the ordinary format -----------------------------------
@@ -304,5 +299,3 @@ export interface CompactApp {
   readonly ui?: Pick<UiConfig, "enableCommandPalette" | "enableNotifications" | "enableThemeSwitch" | "enableLocaleSwitch">;
   readonly extend?: CompactExtension;
 }
-
-export type { FieldDef };

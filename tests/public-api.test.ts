@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as library from "../src/index.ts";
-import * as toolkit from "../src/toolkit.ts";
+import * as library from "../examples/toolkit/index.ts";
+import * as toolkit from "../examples/toolkit/internals.ts";
 
 test("the main entry offers these names, and no others", () => {
   // Each is a promise to those who write specifications: add with care, and remove only as a breaking change.

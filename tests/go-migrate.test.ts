@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { Browser, choices, compileGoApp, errors, findGo, flash, generateGoApp, links, listed, startApp } from "../src/examples/helpdesk/harness.ts";
-import { loadDemoData, seedDemo, signIn } from "../src/examples/helpdesk/seed.ts";
-import { defineEntity, defineEnum, f, type AppSpec } from "../src/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { Browser, choices, compileGoApp, errors, findGo, flash, generateGoApp, links, listed, startApp } from "../examples/apps/helpdesk/harness.ts";
+import { loadDemoData, seedDemo, signIn } from "../examples/apps/helpdesk/seed.ts";
+import { defineEntity, defineEnum, f, type AppSpec } from "../examples/toolkit/index.ts";
 import { discard } from "./suites/api-client.ts";
 
 /**

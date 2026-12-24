@@ -27,15 +27,18 @@ import type { CompactApp, CompactEntity, CompactLifecycle, CompactMenuGroup, Com
  * TypeScript would then reject the whole surrounding object without saying why.
  */
 export type OneOf<Allowed> = Allowed | MustBeOneOf<Allowed>;
+
 interface MustBeOneOf<Allowed> {
   readonly "✖ must be one of": Allowed;
 }
+
 /** A mistake that is not a wrong name; the message is the type's argument. */
 export interface Mistake<Message extends string> {
   readonly "✖": Message;
 }
 
 export type Entities<T> = T extends { readonly entities: infer E } ? E : never;
+
 export type EntityNames<T> = keyof Entities<T> & string;
 
 /** The fields an entity declares. */
@@ -48,10 +51,13 @@ interface TraitFieldNames {
   readonly owned: "ownerId";
   readonly ordered: "position";
 }
+
 /** The fields an entity's traits bring. */
 type TraitFields<E> = E extends { readonly traits: readonly (infer Trait)[] } ? (Trait extends keyof TraitFieldNames ? TraitFieldNames[Trait] : never) : never;
+
 /** The field holding the lifecycle's state, which need not be declared. */
 type StateField<E> = E extends { readonly lifecycle: infer L } ? (L extends { readonly field: infer Name extends string } ? Name : "status") : never;
+
 /**
  * Everything of an entity that a list or a page can show. Written as a
  * condition so that a message spells the names out instead of printing `Shown<…>`.
@@ -59,25 +65,33 @@ type StateField<E> = E extends { readonly lifecycle: infer L } ? (L extends { re
 export type Shown<E> = E extends unknown ? Own<E> | "id" | TraitFields<E> | StateField<E> : never;
 
 export type Access<E> = E extends { readonly access: infer A } ? A : never;
+
 export type Verbs<E> = keyof Access<E> & string;
+
 /** The verbs with a permission of their own; the others point at one of these. */
 type OwnVerbs<E> = { [V in Verbs<E>]: Access<E>[V] extends string ? never : V }[Verbs<E>];
+
 /** Every verb another verb can point at, as "Entity.verb". */
 type VerbNames<T> = { [N in EntityNames<T>]: `${N}.${OwnVerbs<Entities<T>[N]>}` }[EntityNames<T>];
 
 /** The verbs a field can ask for: held or not held, never by scope. */
 type PlainVerbs<E> = { [V in Verbs<E>]: Access<E>[V] extends readonly unknown[] | { readonly scopes: unknown } ? never : V }[Verbs<E>];
+
 type CheckFieldAccess<A, E> = {
   readonly [F in keyof A]: F extends Own<E> | TraitFields<E>
     ? { readonly [How in keyof A[F]]: How extends "read" | "write" ? OneOf<PlainVerbs<E>> : Mistake<`"${How & string}" is not something done with a field; there are read and write`> }
     : Mistake<`there is no field "${F & string}" here`>;
 };
+
 /** What an entity's fields ask for, by field. */
 export type FieldRules<E> = E extends { readonly fieldAccess: infer A } ? A : Record<never, never>;
 
 type CheckAccess<A, T> = { readonly [V in keyof A]: A[V] extends string ? OneOf<VerbNames<T>> : A[V] };
+
 type States<E> = E extends { readonly lifecycle: { readonly states: infer S } } ? keyof S & string : never;
+
 export type Relations<E> = E extends { readonly relations: infer R } ? R : Record<never, never>;
+
 /** The relations that lead to many records, which is what a related list shows. */
 export type Lists<E> = { [R in keyof Relations<E>]: Relations<E>[R] extends { readonly kind: "hasMany" } ? R : never }[keyof Relations<E>] & string;
 

@@ -24,8 +24,8 @@ import {
   type CompactSystem,
   type Diagnostic,
   type SystemSpec,
-} from "../src/index.ts";
-import { builtinGenerators } from "../src/generators/index.ts";
+} from "../examples/toolkit/index.ts";
+import { exampleGenerators } from "../examples/generators/index.ts";
 
 /**
  * What the compiler says about names, closed sets, texts and defaults, at the
@@ -173,7 +173,7 @@ describe("names", () => {
     const compiled = compileToIR(defineCompactApp(app({ fields: { ...note.fields, constructor: f.int({ label: "Builder" }), toString: f.string() }, list: ["title", "constructor"], form: ["title", "constructor"] })));
     assert.ok(compiled.ok);
     assert.deepEqual(compiled.warnings, []);
-    const bundle = runGenerators(compiled.ir, ["sqlite", "openapi", "go"].map((name) => ({ generator: builtinGenerators[name] as NonNullable<(typeof builtinGenerators)[string]> })));
+    const bundle = runGenerators(compiled.ir, ["sqlite", "openapi", "go"].map((name) => ({ generator: exampleGenerators[name] as NonNullable<(typeof exampleGenerators)[string]> })));
     assert.deepEqual(bundle.diagnostics.filter((d) => d.severity === "error"), []);
     assert.deepEqual(said(compact({ list: ["toString"] })), ["error UNKNOWN_VIEW_FIELD entities.Note.list[0]"]);
     assert.deepEqual(said(compact(field(f.enum("constructor")))), ["error UNKNOWN_ENUM entities.Note.fields.extra.type"]);
@@ -380,7 +380,7 @@ describe("the bundled examples", () => {
   };
   for (const [name, codes] of Object.entries(expected)) {
     it(name, async () => {
-      const module = (await import(`../src/examples/${name}.ts`)) as Readonly<Record<string, object>>;
+      const module = (await import(`../examples/apps/${name}.ts`)) as Readonly<Record<string, object>>;
       const spec = Object.values(module).find((value) => typeof value === "object" && ("ui" in value || "clients" in value)) as AppSpec;
       const compiled = "clients" in spec ? compileSystem(spec as unknown as SystemSpec) : compileToIR(spec);
       assert.ok(compiled.ok, said(all(compiled)).join("\n"));

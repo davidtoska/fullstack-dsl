@@ -5,10 +5,10 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { Browser, compileGoApp, errors, findGo, generateGoApp, mainText, startApp, textOf, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { compileToIR, type AppSpec } from "../src/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { Browser, compileGoApp, errors, findGo, generateGoApp, mainText, startApp, textOf, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { compileToIR, type AppSpec } from "../examples/toolkit/index.ts";
 import { discard } from "./suites/api-client.ts";
 
 /** Running a generated application: settings, health, log, limits and backup. tests/go/ops_test.go has the rest. */

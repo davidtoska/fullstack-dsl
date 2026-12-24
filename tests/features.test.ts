@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { sqliteGenerator } from "../src/generators/sql/index.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { sqliteGenerator } from "../examples/generators/sql/index.ts";
 import {
   compileSystem,
   compileToIR,
@@ -19,7 +19,7 @@ import {
   type Diagnostic,
   type Feature,
   type FeatureApp,
-} from "../src/toolkit.ts";
+} from "../examples/toolkit/internals.ts";
 
 /** Level 3: the catalogue, features of one's own, changes to finished ones, and what an application says around them. */
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defineEntity, dto, e, f, findDtoField, findField, op, resolveEntities, resolveEntity, resolveModel, resolveRowAccess, stableStringify, type AppIR } from "../src/toolkit.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+import { defineEntity, dto, e, f, findDtoField, findField, op, resolveEntities, resolveEntity, resolveModel, resolveRowAccess, stableStringify, type AppIR } from "../examples/toolkit/internals.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 import { base, compile, withApp } from "./helpers.ts";
 
 test("traits and the primary key materialize into concrete fields", () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { compileSystem, compileToIR, defineCompactApp, defineCompactClient, defineCompactServer, defineCompactSystem, defineEnum, expandCompactApp, f, runGenerators, type AppSpec, type CompactApp, type CompactEntity, type CompactSystem, type Diagnostic, type ViewDef } from "../src/toolkit.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { compileSystem, compileToIR, defineCompactApp, defineCompactClient, defineCompactServer, defineCompactSystem, defineEnum, expandCompactApp, f, runGenerators, type AppSpec, type CompactApp, type CompactEntity, type CompactSystem, type Diagnostic, type ViewDef } from "../examples/toolkit/internals.ts";
 
 /** What level 2 works out from an entity: what a record is called, its screens, its address, and names that must not meet. */
 

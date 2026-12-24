@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { crm } from "../src/examples/crm/app.ts";
-import { Browser, choices, compileGoApp, findGo, generateGoApp, links, listed, mainText, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
+import { crm } from "../examples/apps/crm/app.ts";
+import { Browser, choices, compileGoApp, findGo, generateGoApp, links, listed, mainText, startApp, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
 
 /** The CRM of level 3, built and used: the features of the catalogue meet on each other's pages. */
 

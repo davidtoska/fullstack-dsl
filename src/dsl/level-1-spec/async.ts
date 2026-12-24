@@ -59,8 +59,7 @@ export interface EmailTemplateDef {
   readonly description?: LocalizedText;
 }
 
-export const EXTERNAL_PORT_KINDS = ["email", "webhook", "storage", "payment", "oidc", "sms", "custom"] as const;
-export type ExternalPortKind = (typeof EXTERNAL_PORT_KINDS)[number];
+export type ExternalPortKind = "email" | "webhook" | "storage" | "payment" | "oidc" | "sms" | "custom";
 
 export interface ExternalPortDef {
   readonly kind: "externalPort";
@@ -86,21 +85,3 @@ export interface AsyncConfig {
   readonly emailTemplates?: Readonly<Record<string, EmailTemplateDef>>;
   readonly externalPorts?: Readonly<Record<string, ExternalPortDef>>;
 }
-
-export const asyncDsl = {
-  event(spec: Omit<DomainEventDef, "kind">): DomainEventDef {
-    return { kind: "domainEvent", ...spec };
-  },
-  job(spec: Omit<JobDef, "kind">): JobDef {
-    return { kind: "job", ...spec };
-  },
-  schedule(spec: Omit<ScheduleDef, "kind">): ScheduleDef {
-    return { kind: "schedule", ...spec };
-  },
-  emailTemplate(spec: Omit<EmailTemplateDef, "kind">): EmailTemplateDef {
-    return { kind: "emailTemplate", ...spec };
-  },
-  externalPort(spec: Omit<ExternalPortDef, "kind">): ExternalPortDef {
-    return { kind: "externalPort", ...spec };
-  },
-} as const;

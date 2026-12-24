@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { dto, e, f, type AppSpec, type Expr, type FieldMap } from "../src/index.ts";
-import { buildGoApp, compileExpr, goGenerator, NotCompilable, type ExprEnv } from "../src/generators/go/index.ts";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
-import { sqliteGenerator } from "../src/generators/sql/index.ts";
+import { dto, e, f, type AppSpec, type Expr, type FieldMap } from "../examples/toolkit/index.ts";
+import { buildGoApp, compileExpr, goGenerator, NotCompilable, type ExprEnv } from "../examples/generators/go/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
+import { sqliteGenerator } from "../examples/generators/sql/index.ts";
 import { base, compile, Project, taskFields, TaskFlow, taskWith, withApp } from "./helpers.ts";
 
 /**

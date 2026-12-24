@@ -15,8 +15,8 @@ import {
   view,
   type AppIR,
   type TargetGenerator,
-} from "../src/index.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+} from "../examples/toolkit/index.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 
 test("invoicing reference spec validates cleanly and compiles to deterministic IR", () => {
   const res1 = compileToIR(invoicingApp);

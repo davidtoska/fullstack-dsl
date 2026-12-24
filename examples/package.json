@@ -1,0 +1,36 @@
+{
+  "name": "fullstack-dsl-toolkit",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "One implementation of fullstack-dsl: builders, compiler, command line and example generators.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "sideEffects": false,
+  "bin": {
+    "fullstack-dsl": "dist/examples/toolkit/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/examples/toolkit/index.d.ts",
+      "default": "./dist/examples/toolkit/index.js"
+    },
+    "./generators": {
+      "types": "./dist/examples/generators/index.d.ts",
+      "default": "./dist/examples/generators/index.js"
+    },
+    "./internals": {
+      "types": "./dist/examples/toolkit/internals.d.ts",
+      "default": "./dist/examples/toolkit/internals.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.map"
+  ],
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

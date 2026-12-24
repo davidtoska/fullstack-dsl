@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it, test } from "node:test";
-import { compileSystem } from "../src/compiler/system.ts";
-import { Browser, compileGoApp, findGo, formValues, generateGoApp, mainText, startApp, tableRows, type RunningApp } from "../src/examples/helpdesk/harness.ts";
-import { supportServer } from "../src/examples/support/server.ts";
-import { defineCompactApp, defineCompactClient, defineCompactServer, defineCompactSystem, defineEntity, defineServer, f, validateApp, type AppSpec, type FieldAccessDef } from "../src/index.ts";
+import { compileSystem } from "../examples/toolkit/compiler/system.ts";
+import { Browser, compileGoApp, findGo, formValues, generateGoApp, mainText, startApp, tableRows, type RunningApp } from "../examples/apps/helpdesk/harness.ts";
+import { supportServer } from "../examples/apps/support/server.ts";
+import { defineCompactApp, defineCompactClient, defineCompactServer, defineCompactSystem, defineEntity, defineServer, f, validateApp, type AppSpec, type FieldAccessDef } from "../examples/toolkit/index.ts";
 import { compile } from "./helpers.ts";
 
 /**

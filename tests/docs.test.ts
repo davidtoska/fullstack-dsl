@@ -5,15 +5,15 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
-import { runGenerators, runSystemGenerators } from "../src/compiler/generator.ts";
-import { compileToIR } from "../src/compiler/ir.ts";
-import { compileSystem } from "../src/compiler/system.ts";
-import { formatDiagnostics, type Diagnostic } from "../src/core/diagnostics.ts";
-import { compactAppShape, compactEntityShape, compactRolesShape, compactSystemShape, extensionShape } from "../src/dsl/level-2-compact/shapes.ts";
-import { featureAppShape, featureChangesShape, featureSystemShape } from "../src/dsl/level-3-features/shapes.ts";
-import { builtinGenerators } from "../src/generators/index.ts";
-import { asyncDsl, dto, e, ENTITY_TRAITS, f, features, op, t, view, type AppSpec, type SystemSpec } from "../src/toolkit.ts";
-import type { ObjectNode } from "../src/core/shape.ts";
+import { runGenerators, runSystemGenerators } from "../examples/toolkit/compiler/generator.ts";
+import { compileToIR } from "../examples/toolkit/compiler/ir.ts";
+import { compileSystem } from "../examples/toolkit/compiler/system.ts";
+import { formatDiagnostics, type Diagnostic } from "../examples/toolkit/core/diagnostics.ts";
+import { compactAppShape, compactEntityShape, compactRolesShape, compactSystemShape, extensionShape } from "../examples/toolkit/dsl/level-2-compact/shapes.ts";
+import { featureAppShape, featureChangesShape, featureSystemShape } from "../examples/toolkit/dsl/level-3-features/shapes.ts";
+import { exampleGenerators } from "../examples/generators/index.ts";
+import { asyncDsl, dto, e, ENTITY_TRAITS, f, features, op, t, view, type AppSpec, type SystemSpec } from "../examples/toolkit/internals.ts";
+import type { ObjectNode } from "../examples/toolkit/core/shape.ts";
 
 /**
  * The documentation says what is true: its examples are compiled, its links
@@ -28,7 +28,7 @@ import type { ObjectNode } from "../src/core/shape.ts";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (file: string): string => readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
 const guides = readdirSync(join(root, "docs")).filter((name) => name.endsWith(".md")).map((name) => `docs/${name}`);
-const pages = ["README.md", "AGENTS.md", "CHANGELOG.md", "llms.txt", "src/dsl/README.md", ...guides];
+const pages = ["README.md", "AGENTS.md", "CHANGELOG.md", "llms.txt", "examples/toolkit/dsl/README.md", ...guides];
 
 /** The page without its code blocks, which hold no links or headings. */
 const prose = (text: string): string => text.replace(/^```[\s\S]*?^```$/gm, "");
@@ -54,7 +54,7 @@ const examples: Example[] = pages.flatMap((page) => {
 
 describe("examples in the documentation", () => {
   const work = mkdtempSync(join(tmpdir(), "fullstack-dsl-docs-"));
-  const entry = { "fullstack-dsl": join(root, "src/index.ts"), "fullstack-dsl/generators": join(root, "src/generators/index.ts") };
+  const entry = { "fullstack-dsl": join(root, "src/index.ts"), "fullstack-dsl-toolkit": join(root, "examples/toolkit/index.ts"), "fullstack-dsl-toolkit/generators": join(root, "examples/generators/index.ts") };
 
   before(() => {
     mkdirSync(join(work, "types"));
@@ -62,7 +62,7 @@ describe("examples in the documentation", () => {
     for (const { file, code } of examples) {
       writeFileSync(join(work, "types", file), code);
       // The library is not installed here, so its name is replaced by where it is.
-      writeFileSync(join(work, file), code.replace(/from "(fullstack-dsl(?:\/generators)?)"/g, (_, name: keyof typeof entry) => `from "${pathToFileURL(entry[name]).href}"`));
+      writeFileSync(join(work, file), code.replace(/from "(fullstack-dsl(?:-toolkit(?:\/generators)?)?)"/g, (_, name: keyof typeof entry) => `from "${pathToFileURL(entry[name]).href}"`));
     }
   });
   after(() => rmSync(work, { recursive: true, force: true }));
@@ -83,7 +83,7 @@ describe("examples in the documentation", () => {
     it(`${at} compiles`, async () => {
       const { default: spec } = (await import(pathToFileURL(join(work, file)).href)) as { default?: AppSpec | SystemSpec };
       if (spec === undefined || !("entities" in spec || "clients" in spec)) return;
-      const runs = Object.values(builtinGenerators).map((generator) => ({ generator }));
+      const runs = Object.values(exampleGenerators).map((generator) => ({ generator }));
       let found: readonly Diagnostic[];
       if ("clients" in spec) {
         const compiled = compileSystem(spec);
@@ -141,9 +141,10 @@ it("every guide is linked from the README", () => {
 // ---------------------------------------------------------------------------
 
 describe("diagnostics", () => {
-  const sources = ["cli.ts", ...["cli", "compiler", "core", "dsl", "generators"].flatMap((dir) => readdirSync(join(root, "src", dir), { recursive: true, encoding: "utf8" }).map((name) => `${dir}/${name}`))]
+  const sources = ["src", "examples/toolkit", "examples/generators"]
+    .flatMap((dir) => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }).map((name) => `${dir}/${name}`))
     .filter((name) => name.endsWith(".ts"))
-    .map((name) => read(`src/${name}`));
+    .map(read);
   // Looks like a code, but is one of Node's, or an example of a name an author chooses.
   const other = new Set(["ERR_MODULE_NOT_FOUND", "ERR_UNKNOWN_FILE_EXTENSION", "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX", "END_BEFORE_START"]);
   const codes = new Set(["USAGE", ...sources.flatMap((text) => [...text.matchAll(/"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"/g)].map((match) => match[1] ?? ""))].filter((code) => !other.has(code)));
@@ -196,10 +197,10 @@ describe("everything that can be written is described", () => {
 
   it("the options of the command line and of the generated application", () => {
     const readme = read("README.md");
-    const options = [...read("src/cli.ts").matchAll(/^ {2}(\w+): \{ type: "(?:string|boolean)" \}/gm)].map((match) => `--${match[1]}`);
+    const options = [...read("examples/toolkit/cli.ts").matchAll(/^ {2}(\w+): \{ type: "(?:string|boolean)" \}/gm)].map((match) => `--${match[1]}`);
     assert.ok(options.length > 10);
     assert.deepEqual(options.filter((option) => !readme.includes(option)), []);
-    const flags = [...read("src/generators/go/runtime/config.go").matchAll(/flags\.\w+Var\([^"]+"([a-z-]+)"/g)].map((match) => `-${match[1]}`);
+    const flags = [...read("examples/generators/go/runtime/config.go").matchAll(/flags\.\w+Var\([^"]+"([a-z-]+)"/g)].map((match) => `-${match[1]}`);
     assert.ok(flags.length > 8);
     const production = read("docs/production.md");
     assert.deepEqual(flags.filter((flag) => !production.includes(`\`${flag}\``)), []);

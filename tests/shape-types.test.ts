@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { boolean, list, number, object, oneOf, record, string, variants, type Shape } from "../src/core/shape.ts";
+import { boolean, list, number, object, oneOf, record, string, variants, type Shape } from "../examples/toolkit/core/shape.ts";
 
 /**
  * The shapes cannot drift from the types they describe.

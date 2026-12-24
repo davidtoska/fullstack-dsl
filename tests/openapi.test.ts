@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defineStruct, f, op, stableStringify, type AppIR, type AppSpec } from "../src/index.ts";
-import { buildOpenApiDocument, openApiGenerator } from "../src/generators/openapi/index.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+import { defineStruct, f, op, stableStringify, type AppIR, type AppSpec } from "../examples/toolkit/index.ts";
+import { buildOpenApiDocument, openApiGenerator } from "../examples/generators/openapi/index.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 import { base, compile, Project, taskFields, taskWith, withApp } from "./helpers.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the document is free-form JSON */

@@ -19,10 +19,10 @@ import {
   type Expr,
   type RowPolicyDef,
   type SecurityConfig,
-} from "../src/toolkit.ts";
-import { buildOpenApiDocument } from "../src/generators/openapi/index.ts";
-import { sqliteGenerator } from "../src/generators/sql/index.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+} from "../examples/toolkit/internals.ts";
+import { buildOpenApiDocument } from "../examples/generators/openapi/index.ts";
+import { sqliteGenerator } from "../examples/generators/sql/index.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 import { base, compile, diagnose, expectClean, expectDiagnostic, withApp } from "./helpers.ts";
 
 /**

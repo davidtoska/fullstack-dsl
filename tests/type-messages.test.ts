@@ -12,7 +12,7 @@ import ts from "typescript";
  * which exists only in memory and is type checked once.
  */
 
-const PRELUDE = `import { customizeFeature, defineCompactApp, defineCompactClient, defineCompactServer, defineFeature, defineFeatureApp, defineFeatureClient, defineFeatureServer, f, features } from "../src/index.ts";
+const PRELUDE = `import { customizeFeature, defineCompactApp, defineCompactClient, defineCompactServer, defineFeature, defineFeatureApp, defineFeatureClient, defineFeatureServer, f, features } from "../examples/toolkit/index.ts";
 const crm = { id: "c", name: "C", tenants: "one" } as const;
 const deal = { label: "Deal", displayField: "title", fields: { title: f.string({ label: "Title" }), contactId: f.ref("Contact") }, access: { read: true, write: true }, list: ["title"], form: ["title", "contactId"] } as const;
 const deals = { name: "deals", needs: ["Contact"], entities: { Deal: deal }, can: { member: { Deal: { read: true } } } } as const;

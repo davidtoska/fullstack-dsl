@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateApp, type AppSpec } from "../src/index.ts";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+import { validateApp, type AppSpec } from "../examples/toolkit/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 
 /**
  * Every name a specification writes is either checked, or known not to be.

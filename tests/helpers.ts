@@ -16,7 +16,7 @@ import {
   type AppSpec,
   type Diagnostic,
   type EntityDef,
-} from "../src/index.ts";
+} from "../examples/toolkit/index.ts";
 
 /**
  * A small, fully valid task-tracking specification. Tests derive broken or

@@ -18,11 +18,13 @@ import type { EntityChanges, Feature, FeatureAdds, FeatureApp, FeatureChanges, F
 // ---------------------------------------------------------------------------
 
 type NeedsOf<F> = F extends { readonly needs: readonly (infer N extends string)[] } ? N : never;
+
 /** An entity of another feature. Nothing is known about it here but that it is there. */
 interface Elsewhere {
   readonly fields: FieldMap;
   readonly access: Readonly<Record<string, true>>;
 }
+
 /** A feature as level 2 would see it: its own entities, and those it needs. */
 type World<F> = { readonly entities: Entities<F> & { readonly [N in NeedsOf<F>]: Elsewhere }; readonly needs: true } & (F extends { readonly enums: infer E } ? { readonly enums: E } : unknown);
 
@@ -64,8 +66,10 @@ export type CheckFeature<F> =
 export type FeatureOrMaker = Feature | (() => Feature);
 
 type Brings<F> = F extends { readonly entities: infer E } ? keyof E & string : never;
+
 /** The entities the features bring between them. */
 export type Brought<F extends readonly unknown[]> = Brings<F[number]>;
+
 type Needed<F> = F extends { readonly needs?: infer N } ? (N extends readonly (infer Name extends string)[] ? (string extends Name ? never : Name) : never) : never;
 
 /** Marks a feature that refers to something no feature brings, and one that was named and not called. */
@@ -79,6 +83,7 @@ export type CheckNeeds<F extends readonly unknown[]> = {
 
 /** A role's rights, by entities that are there. The verbs are checked when the specification is compiled. */
 type RolesFor<Names extends string> = Readonly<Record<string, Omit<CompactRole, "can"> & { readonly can?: { readonly [E in Names]?: Readonly<Record<string, AccessScope | true>> } }>>;
+
 type MenuOf<Names extends string> = readonly (Names | (Omit<CompactMenuGroup, "items"> & { readonly items: readonly Names[] }))[];
 
 export type FeatureAppFor<F extends readonly unknown[], Route extends string> = Omit<FeatureApp, "features" | "roles" | "home" | "menu" | "extend"> & {
@@ -93,6 +98,7 @@ export type FeatureServerFor<F extends readonly unknown[], R> = Omit<FeatureServ
   readonly features: F & CheckNeeds<F>;
   readonly roles?: R & RolesFor<NoInfer<Brought<F>>>;
 };
+
 /** A server as it was written: which features and which roles it has is still known. */
 export type DefinedServer<F extends readonly unknown[], R> = Omit<FeatureServer, "features" | "roles"> & { readonly features: F; readonly roles?: R };
 
@@ -113,9 +119,13 @@ export interface FeatureClientFor<S extends { readonly features: readonly Featur
 // ---------------------------------------------------------------------------
 
 type FieldsOf<F, E> = Entities<F> extends infer M ? (E extends keyof M ? (M[E] extends { readonly fields: infer X } ? keyof X & string : never) : never) : never;
+
 type ChangesOf<C, E> = C extends { readonly entities: infer M } ? (E extends keyof M ? M[E] : unknown) : unknown;
+
 type Dropped<X> = X extends { readonly dropFields: readonly (infer N)[] } ? N : never;
+
 type Added<X> = X extends { readonly addFields: infer A } ? keyof A & string : never;
+
 /** The fields of an entity once it has been changed. Written as a condition so that a message spells the names out. */
 type Remaining<F, E, X> = Exclude<FieldsOf<F, E>, Dropped<X>> | Added<X> extends infer Names extends string ? Names : never;
 

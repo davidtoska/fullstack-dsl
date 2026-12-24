@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { findGo, generateGoApp } from "../src/examples/helpdesk/harness.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { findGo, generateGoApp } from "../examples/apps/helpdesk/harness.ts";
 import { discard } from "./suites/api-client.ts";
 
 /**

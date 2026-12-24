@@ -1,9 +1,9 @@
 {
   "name": "fullstack-dsl",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Describe a fullstack application once, in TypeScript, and generate its database, API contract and a running server. Written by people or by AI agents.",
+  "description": "The TypeScript types that describe a fullstack application: one server, its clients, and the document generators read. Types only, nothing that runs.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/davidtoska/fullstack-dsl.git"
@@ -11,55 +11,34 @@
   "engines": {
     "node": ">=22.18"
   },
-  "sideEffects": false,
-  "bin": {
-    "fullstack-dsl": "dist/cli.js"
-  },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./generators": {
-      "types": "./dist/generators/index.d.ts",
-      "default": "./dist/generators/index.js"
-    },
-    "./toolkit": {
-      "types": "./dist/toolkit.d.ts",
-      "default": "./dist/toolkit.js"
+      "types": "./dist/index.d.ts"
     },
     "./package.json": "./package.json"
   },
   "files": [
-    "dist/compiler",
-    "dist/core",
-    "dist/dsl",
-    "dist/generators",
-    "dist/cli",
-    "dist/cli.*",
-    "dist/index.*",
-    "dist/toolkit.*",
+    "dist",
     "!dist/**/*.map",
-    "docs",
-    "llms.txt",
     "CHANGELOG.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json && node scripts/copy-assets.mjs",
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json",
+    "build:toolkit": "node scripts/clean.mjs examples/dist && tsc -p examples/tsconfig.build.json && node scripts/copy-assets.mjs",
     "prepack": "npm run build",
-    "example": "node src/examples/invoicing/verify.ts",
-    "generate": "node src/cli.ts",
-    "generate:example": "node src/cli.ts src/examples/invoicing/app.ts --out generated/invoicing",
-    "generate:helpdesk": "node src/cli.ts src/examples/helpdesk/app.ts --out generated/helpdesk --targets ir,sqlite,openapi,go",
-    "demo:helpdesk": "node src/examples/helpdesk/demo.ts",
-    "generate:compact": "node src/cli.ts src/examples/helpdesk/compact.ts --out generated/helpdesk-compact --targets ir,sqlite,openapi,go",
-    "demo:support": "node src/examples/support/demo.ts",
-    "generate:support": "node src/cli.ts src/examples/support/system.ts --out generated/support --targets ir,sqlite,openapi,go",
-    "generate:crm": "node src/cli.ts src/examples/crm/app.ts --out generated/crm --targets ir,sqlite,openapi,go",
-    "probe": "node --disable-warning=ExperimentalWarning src/examples/probe.ts",
-    "probe:oss": "node --disable-warning=ExperimentalWarning src/examples/probe.ts src/examples/plane/app.ts src/examples/calcom/app.ts src/examples/ghost/app.ts",
-    "probe:oss-compact": "node --disable-warning=ExperimentalWarning src/examples/probe.ts src/examples/plane/compact.ts src/examples/calcom/compact.ts src/examples/ghost/compact.ts",
+    "example": "node examples/apps/invoicing/verify.ts",
+    "generate": "node examples/toolkit/cli.ts --generators examples/generators/index.ts",
+    "generate:example": "node examples/toolkit/cli.ts --generators examples/generators/index.ts examples/apps/invoicing/app.ts --out generated/invoicing",
+    "generate:helpdesk": "node examples/toolkit/cli.ts --generators examples/generators/index.ts examples/apps/helpdesk/app.ts --out generated/helpdesk --targets ir,sqlite,openapi,go",
+    "demo:helpdesk": "node examples/apps/helpdesk/demo.ts",
+    "generate:compact": "node examples/toolkit/cli.ts --generators examples/generators/index.ts examples/apps/helpdesk/compact.ts --out generated/helpdesk-compact --targets ir,sqlite,openapi,go",
+    "demo:support": "node examples/apps/support/demo.ts",
+    "generate:support": "node examples/toolkit/cli.ts --generators examples/generators/index.ts examples/apps/support/system.ts --out generated/support --targets ir,sqlite,openapi,go",
+    "generate:crm": "node examples/toolkit/cli.ts --generators examples/generators/index.ts examples/apps/crm/app.ts --out generated/crm --targets ir,sqlite,openapi,go",
+    "probe": "node --disable-warning=ExperimentalWarning examples/apps/probe.ts",
+    "probe:oss": "node --disable-warning=ExperimentalWarning examples/apps/probe.ts examples/apps/plane/app.ts examples/apps/calcom/app.ts examples/apps/ghost/app.ts",
+    "probe:oss-compact": "node --disable-warning=ExperimentalWarning examples/apps/probe.ts examples/apps/plane/compact.ts examples/apps/calcom/compact.ts examples/apps/ghost/compact.ts",
     "test": "node --test \"tests/*.test.ts\"",
     "test:fast": "node scripts/run-tests.mjs fast",
     "test:go": "node scripts/run-tests.mjs go",
@@ -67,6 +46,13 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.8.3"
-  }
+  },
+  "sideEffects": false,
+  "types": "./dist/index.d.ts"
 }

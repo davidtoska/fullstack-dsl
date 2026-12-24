@@ -4,20 +4,24 @@ import type { ColumnDef, FormFieldLayoutDef } from "../level-1-spec/view.ts";
 import type { Access, CheckCompactApp, Entities, EntityNames, FieldRules, Lists, Mistake, Own, Relations, Shown } from "./check.ts";
 import type { CompactApp, CompactEntity, CompactExtension, CompactMenuGroup, CompactRelated, DetailFieldDef, SectionBreak } from "./types.ts";
 
-/**
- * One system in the compact form: `CompactApp` divided in two.
- *
- * The server keeps what an entity is and who may do what with it. How it is
- * listed, shown and edited is said by each client for itself, so a customer
- * portal and a back office can show the same ticket differently.
- */
-
-/** The parts of an entity that are about showing it. Kept as a value, because the expansion divides by it too. */
-export const SCREEN_PARTS = ["screens", "path", "list", "filters", "empty", "detail", "subtitle", "summary", "related", "form", "newLabel", "menu"] as const satisfies readonly (keyof CompactEntity)[];
-export type ScreenPart = (typeof SCREEN_PARTS)[number];
+export type ScreenPart =
+  | "screens"
+  | "path"
+  | "list"
+  | "filters"
+  | "empty"
+  | "detail"
+  | "subtitle"
+  | "summary"
+  | "related"
+  | "form"
+  | "newLabel"
+  | "menu";
 
 export type CompactScreens = Pick<CompactEntity, ScreenPart>;
+
 export type CompactServerEntity = Omit<CompactEntity, ScreenPart>;
+
 export type ClientExtension = "routes" | "views" | "navigation";
 
 export interface CompactServer extends Omit<CompactApp, "entities" | "home" | "menu" | "ui" | "extend" | "screens"> {
@@ -52,6 +56,7 @@ export type CheckCompactServer<T> = CheckCompactApp<T> & {
     : unknown);
 
 type RoleMap<S> = S extends { readonly roles: infer R } ? R : never;
+
 /** Written as a condition so that a message lists the roles instead of printing the server they are taken from. */
 export type RoleNames<S> = S extends { readonly roles: infer R } ? keyof R & string : never;
 
@@ -67,6 +72,7 @@ type Holds<Role, S, N, V> = Role extends { readonly admin: true }
           : false
       : false
     : false;
+
 /** Whether any of the roles does: `Holds` is `boolean` when only some do. */
 type AnyHolds<S, R extends RoleNames<S>, N, V extends string> = true extends { [Role in R]: Holds<RoleMap<S>[Role], S, N, V> }[R] ? true : false;
 
@@ -79,11 +85,14 @@ export type EntitiesWith<S, R extends RoleNames<S>, V extends string> = {
 type ClosedTo<S, R extends RoleNames<S>, N extends EntityNames<S>, How extends "read" | "write", Rules = FieldRules<Entities<S>[N]>> = {
   [F in keyof Rules]: Rules[F] extends { readonly [K in How]: infer V extends string } ? (AnyHolds<S, R, N, V> extends true ? never : F) : never;
 }[keyof Rules];
+
 /** The fields of an entity that somebody using the client can see, and those they can fill in. */
 type Visible<S, R extends RoleNames<S>, N extends EntityNames<S>> = Exclude<Shown<Entities<S>[N]>, ClosedTo<S, R, N, "read">>;
+
 type Editable<S, R extends RoleNames<S>, N extends EntityNames<S>> = Exclude<Own<Entities<S>[N]>, ClosedTo<S, R, N, "read"> | ClosedTo<S, R, N, "write">>;
 
 type Items<Field extends string, Long> = readonly (Field | (Omit<Long, "field"> & { readonly field: Field }) | SectionBreak)[];
+
 type Columns<Field extends string> = readonly (Field | (Omit<ColumnDef, "field"> & { readonly field: Field }))[];
 
 type RelatedTo<S, E, R extends RoleNames<S>> = {

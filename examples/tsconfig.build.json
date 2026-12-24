@@ -1,0 +1,17 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "..",
+    "outDir": "dist",
+    "declaration": true
+  },
+  "include": [
+    "toolkit/**/*.ts",
+    "generators/**/*.ts"
+  ],
+  "exclude": [
+    "dist",
+    "generators/*/runtime/**"
+  ]
+}

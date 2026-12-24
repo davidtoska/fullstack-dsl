@@ -1,44 +1,36 @@
 /**
- * What a specification is written with, and what turns it into files.
+ * The types an application is described with, and the document generators read.
  *
- * The names are listed one by one because each is a promise: people and agents
- * see them when they type, and a version that removes one breaks somebody. The
- * parts the library is made of are in `toolkit.ts`, without that promise.
+ * There are types here and nothing else: no builders, no compiler, no
+ * generators, and nothing that runs. A description is an ordinary object with
+ * one of these types. What turns it into something is written against them, by
+ * anybody; `examples/` holds one such toolkit and several generators.
  */
 
-// Types cost nothing at run time, and a diagnostic or a hover may name any of them.
-export type * from "./toolkit.ts";
-
-// Writing: values and expressions, the same at every level.
-export { e } from "./core/expr.ts";
-export { defineEnum, defineStruct, f, t } from "./core/types.ts";
-
-// Level 3, from finished features.
-export { customizeFeature, defineFeature, defineFeatureApp, defineFeatureClient, defineFeatureServer, defineFeatureSystem, features } from "./dsl/level-3-features/index.ts";
-
-// Level 2, from entities.
-export { defineCompactApp, defineCompactClient, defineCompactServer, defineCompactSystem } from "./dsl/level-2-compact/index.ts";
+// The vocabulary all three levels share.
+export type * from "./core/diagnostics.ts";
+export type * from "./core/expr.ts";
+export type * from "./core/locale.ts";
+export type * from "./core/types.ts";
 
 // Level 1, everything written out.
-export {
-  asyncDsl,
-  defineApp,
-  defineClient,
-  defineEntity,
-  defineHook,
-  defineServer,
-  defineStateMachine,
-  defineSystem,
-  dto,
-  op,
-  view,
-} from "./dsl/level-1-spec/index.ts";
+export type * from "./dsl/level-1-spec/api.ts";
+export type * from "./dsl/level-1-spec/app.ts";
+export type * from "./dsl/level-1-spec/async.ts";
+export type * from "./dsl/level-1-spec/client.ts";
+export type * from "./dsl/level-1-spec/dto.ts";
+export type * from "./dsl/level-1-spec/entity.ts";
+export type * from "./dsl/level-1-spec/logic.ts";
+export type * from "./dsl/level-1-spec/security.ts";
+export type * from "./dsl/level-1-spec/view.ts";
 
-// Compiling, and writing the files.
-export { formatDiagnostics } from "./core/diagnostics.ts";
-export { resolveText } from "./core/locale.ts";
-export { writeGeneratedFiles } from "./compiler/emit.ts";
-export { runGenerators, runSystemGenerators } from "./compiler/generator.ts";
-export { compileToIR, IR_VERSION, parseIR, stableStringify } from "./compiler/ir.ts";
-export { compileSystem } from "./compiler/system.ts";
-export { validateApp } from "./compiler/validate.ts";
+// Level 2, from entities, and level 3, from finished features.
+export type * from "./dsl/level-2-compact/types.ts";
+export type * from "./dsl/level-2-compact/client.ts";
+export type * from "./dsl/level-3-features/types.ts";
+
+// What a compiler makes of them, and what a generator is.
+export type * from "./compiler/generator.ts";
+export type * from "./compiler/ir.ts";
+export type * from "./compiler/resolve.ts";
+export type * from "./compiler/system.ts";

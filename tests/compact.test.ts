@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { helpdeskCompact } from "../src/examples/helpdesk/compact.ts";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { openApiGenerator } from "../src/generators/openapi/index.ts";
-import { sqliteGenerator } from "../src/generators/sql/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { helpdeskCompact } from "../examples/apps/helpdesk/compact.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { openApiGenerator } from "../examples/generators/openapi/index.ts";
+import { sqliteGenerator } from "../examples/generators/sql/index.ts";
 import {
   attachAuthoringLayer,
   authoringLayerOf,
@@ -24,7 +24,7 @@ import {
   type CompactApp,
   type CompactEntity,
   type Diagnostic,
-} from "../src/toolkit.ts";
+} from "../examples/toolkit/internals.ts";
 
 /**
  * The compact form.

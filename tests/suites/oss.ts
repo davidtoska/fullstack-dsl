@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import type { AppSpec } from "../../src/index.ts";
-import { buildGoApp, goGenerator } from "../../src/generators/go/index.ts";
-import { calcomApp } from "../../src/examples/calcom/app.ts";
-import { calcomCompact } from "../../src/examples/calcom/compact.ts";
-import { ghostApp } from "../../src/examples/ghost/app.ts";
-import { ghostCompact } from "../../src/examples/ghost/compact.ts";
-import { Browser, choices, compileGoApp, errors, findGo, generateGoApp, listed, mainText, startApp, type FormFields, type Page, type RunningApp } from "../../src/examples/helpdesk/harness.ts";
-import { planeApp } from "../../src/examples/plane/app.ts";
-import { planeCompact } from "../../src/examples/plane/compact.ts";
-import { probe } from "../../src/examples/probe.ts";
+import type { AppSpec } from "../../examples/toolkit/index.ts";
+import { buildGoApp, goGenerator } from "../../examples/generators/go/index.ts";
+import { calcomApp } from "../../examples/apps/calcom/app.ts";
+import { calcomCompact } from "../../examples/apps/calcom/compact.ts";
+import { ghostApp } from "../../examples/apps/ghost/app.ts";
+import { ghostCompact } from "../../examples/apps/ghost/compact.ts";
+import { Browser, choices, compileGoApp, errors, findGo, generateGoApp, listed, mainText, startApp, type FormFields, type Page, type RunningApp } from "../../examples/apps/helpdesk/harness.ts";
+import { planeApp } from "../../examples/apps/plane/app.ts";
+import { planeCompact } from "../../examples/apps/plane/compact.ts";
+import { probe } from "../../examples/apps/probe.ts";
 import { compile } from "../helpers.ts";
 
 /**

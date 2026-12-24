@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { defineCompactApp, defineEnum, e, f } from "../src/index.ts";
+import { defineCompactApp, defineEnum, e, f } from "../examples/toolkit/index.ts";
 
 /**
  * What the editor catches in a compact specification.

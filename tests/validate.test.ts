@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { asyncDsl, defineEntity, defineEnum, defineStateMachine, dto, e, f, op, view, type AppSpec, type StateMachineDef } from "../src/index.ts";
+import { asyncDsl, defineEntity, defineEnum, defineStateMachine, dto, e, f, op, view, type AppSpec, type StateMachineDef } from "../examples/toolkit/index.ts";
 import { base, expectClean, expectDiagnostic, Project, Task, taskFields, TaskFlow, taskWith, withApp } from "./helpers.ts";
 
 const withTask = (overrides: Parameters<typeof taskWith>[0]): AppSpec =>

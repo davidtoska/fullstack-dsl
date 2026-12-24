@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { e, f, resolveEntities, stableStringify, type AppIR, type AppSpec, type EntityDef, type FieldMap } from "../src/toolkit.ts";
-import { buildRelationalSchema, identifier, renderDdl, sqliteGenerator, type SqlGeneratorOptions } from "../src/generators/sql/index.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
+import { e, f, resolveEntities, stableStringify, type AppIR, type AppSpec, type EntityDef, type FieldMap } from "../examples/toolkit/internals.ts";
+import { buildRelationalSchema, identifier, renderDdl, sqliteGenerator, type SqlGeneratorOptions } from "../examples/generators/sql/index.ts";
+import { invoicingApp } from "../examples/apps/invoicing/app.ts";
 import { base, compile, expectDiagnostic, Project, taskFields, taskWith, withApp } from "./helpers.ts";
 
 const sqlFor = (spec: AppSpec, options: SqlGeneratorOptions = {}) => {

@@ -3,9 +3,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path/posix";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { crm } from "../src/examples/crm/app.ts";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { compileToIR, defineCompactApp, defineFeature, defineFeatureApp, expandFeatureApp, f, features, runGenerators, stableStringify, type Feature, type FeatureApp } from "../src/toolkit.ts";
+import ts from "typescript";
+import { crm } from "../examples/apps/crm/app.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { compileToIR, defineCompactApp, defineFeature, defineFeatureApp, expandFeatureApp, f, features, runGenerators, stableStringify, type Feature, type FeatureApp } from "../examples/toolkit/internals.ts";
 
 const app = (list: readonly Feature[]): FeatureApp => ({ id: "test", name: "Test", tenants: "many", features: list });
 const problems = (list: readonly Feature[]) => {
@@ -24,21 +25,51 @@ describe("The three levels", () => {
       compiler: ["core", "dsl/level-1-spec"],
       generators: ["core", "dsl/level-1-spec", "compiler"],
     };
+    const within = (file: string) => file.replace(/^(?:src|examples\/toolkit|examples(?=\/generators))\//, "");
     const partOf = (file: string) => Object.keys(allowed).find((part) => file.startsWith(`${part}/`)) ?? file;
-    const src = fileURLToPath(new URL("../src/", import.meta.url));
+    const root = fileURLToPath(new URL("../", import.meta.url));
     const wrong: string[] = [];
     let checked = 0;
-    for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" })) {
-      const file = entry.replaceAll("\\", "/");
-      const part = partOf(file);
-      if (!file.endsWith(".ts") || part === file || file.startsWith("examples/")) continue;
-      for (const [, target = ""] of readFileSync(join(src, file), "utf8").matchAll(/from "(\.[^"]+)"/g)) {
-        const to = partOf(normalize(join(dirname(file), target)));
-        checked += 1;
-        if (to !== part && !allowed[part]?.includes(to)) wrong.push(`${file} -> ${target}`);
+    // The types and the code are divided in the same way, and the code may use the types.
+    for (const folder of ["src", "examples/toolkit", "examples/generators"]) {
+      for (const entry of readdirSync(join(root, folder), { recursive: true, encoding: "utf8" })) {
+        const file = `${folder}/${entry.replaceAll("\\", "/")}`;
+        const part = partOf(within(file));
+        if (!file.endsWith(".ts") || part === within(file) || file.includes("/runtime/")) continue;
+        for (const [, target = ""] of readFileSync(join(root, file), "utf8").matchAll(/from "(\.[^"]+)"/g)) {
+          const to = normalize(join(dirname(file), target));
+          checked += 1;
+          // The generators stand outside the package of types, and use it as others do.
+          if (part === "generators" && (to === "src/index.ts" || to === "examples/toolkit/index.ts")) continue;
+          if (partOf(within(to)) !== part && !allowed[part]?.includes(partOf(within(to)))) wrong.push(`${file} -> ${target}`);
+        }
       }
     }
     assert.ok(checked > 50);
+    assert.deepEqual(wrong, []);
+  });
+
+  it("are types and nothing else in src, which needs nothing from the examples", () => {
+    const src = fileURLToPath(new URL("../src/", import.meta.url));
+    const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    const wrong: string[] = [];
+    for (const entry of files) {
+      const file = join(entry.parentPath.replaceAll("\\", "/"), entry.name);
+      if (!file.endsWith(".ts")) wrong.push(file);
+      for (const statement of ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest).statements) {
+        const typeOnly =
+          ts.isInterfaceDeclaration(statement) ||
+          ts.isTypeAliasDeclaration(statement) ||
+          (ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly === true) ||
+          (ts.isExportDeclaration(statement) && statement.isTypeOnly);
+        if (!typeOnly) wrong.push(`${file}: ${ts.SyntaxKind[statement.kind]}`);
+        if ((ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) && statement.moduleSpecifier !== undefined && ts.isStringLiteral(statement.moduleSpecifier)) {
+          const target = statement.moduleSpecifier.text;
+          if (!target.startsWith(".") || !normalize(join(dirname(file), target)).startsWith(normalize(src.replaceAll("\\", "/")))) wrong.push(`${file} -> ${target}`);
+        }
+      }
+    }
+    assert.ok(files.length > 10);
     assert.deepEqual(wrong, []);
   });
 

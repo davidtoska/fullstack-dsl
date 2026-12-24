@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compileSystem, IR_VERSION, parseIR, runGenerators, stableStringify, type AppIR, type AppSpec } from "../src/index.ts";
-import { builtinGenerators } from "../src/generators/index.ts";
-import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
-import { supportSystem } from "../src/examples/support/system.ts";
+import { compileSystem, IR_VERSION, parseIR, runGenerators, stableStringify, type AppIR, type AppSpec } from "../examples/toolkit/index.ts";
+import { exampleGenerators } from "../examples/generators/index.ts";
+import { helpdeskApp } from "../examples/apps/helpdesk/app.ts";
+import { supportSystem } from "../examples/apps/support/system.ts";
 import { base, compile, taskFields, taskWith, withApp } from "./helpers.ts";
 
 const reversed = <T extends object>(value: T): T => Object.fromEntries(Object.entries(value).reverse()) as T;
 
 test("every target gives the same files from the document on disk as from a fresh compilation", () => {
-  const generators = Object.values(builtinGenerators).map((generator) => ({ generator }));
+  const generators = Object.values(exampleGenerators).map((generator) => ({ generator }));
   const ir = compile(helpdeskApp);
   const read = parseIR(stableStringify(ir, 2));
   assert.ok(read.ok);
@@ -26,7 +26,7 @@ test("the hash covers what the output depends on, and nothing else", () => {
   // The order entities are written in decides nothing.
   const moved = compile(withApp({ entities: reversed(base.entities) }));
   assert.equal(moved.contentHash, contentHash);
-  const files = (ir: AppIR) => runGenerators(ir, ["ir", "sqlite", "openapi"].flatMap((id) => (builtinGenerators[id] ? [{ generator: builtinGenerators[id] }] : []))).files;
+  const files = (ir: AppIR) => runGenerators(ir, ["ir", "sqlite", "openapi"].flatMap((id) => (exampleGenerators[id] ? [{ generator: exampleGenerators[id] }] : []))).files;
   assert.deepEqual(files(moved), files(compile(base)));
 });
 

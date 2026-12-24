@@ -2,26 +2,7 @@ import type { Expr } from "../../core/expr.ts";
 import type { LocalizedText } from "../../core/locale.ts";
 import type { AppSpec } from "./app.ts";
 import type { EntityMetaFieldName } from "./entity.ts";
-import type {
-  ActionTarget,
-  ActionTriggerDef,
-  BoardViewDef,
-  ColumnDef,
-  CustomViewDef,
-  DashboardViewDef,
-  DashboardWidgetDef,
-  DetailSectionDef,
-  DetailViewDef,
-  FilterControlDef,
-  FormFieldLayoutDef,
-  FormSectionDef,
-  FormViewDef,
-  ListViewDef,
-  NavGroupDef,
-  NavItemDef,
-  RouteDef,
-  UiConfig,
-} from "./view.ts";
+import type { ActionTarget, ActionTriggerDef, BoardViewDef, ColumnDef, CustomViewDef, DashboardViewDef, DashboardWidgetDef, DetailSectionDef, DetailViewDef, FilterControlDef, FormFieldLayoutDef, FormSectionDef, FormViewDef, ListViewDef, NavGroupDef, NavItemDef, RouteDef, UiConfig } from "./view.ts";
 
 /**
  * One system: a server, and the clients that use it.
@@ -40,8 +21,7 @@ import type {
 /** Everything but the screens. */
 export type ServerSpec = Omit<AppSpec, "ui">;
 
-export const CLIENT_PLATFORMS = ["web", "mobile", "desktop"] as const;
-export type ClientPlatform = (typeof CLIENT_PLATFORMS)[number];
+export type ClientPlatform = "web" | "mobile" | "desktop";
 
 export interface ClientSpec extends UiConfig {
   readonly label: LocalizedText;
@@ -61,13 +41,19 @@ export interface SystemSpec {
 // ---------------------------------------------------------------------------
 
 type Names<T> = keyof T & string;
+
 type Operations<S extends ServerSpec> = S["operations"];
+
 type OperationsOfKind<S extends ServerSpec, Kind extends string> = { [O in Names<Operations<S>>]: Operations<S>[O] extends { readonly kind: Kind } ? O : never }[Names<Operations<S>>];
+
 type Roles<S extends ServerSpec> = Names<S["security"]["roles"]>;
+
 type Permissions<S extends ServerSpec> = Names<S["security"]["permissions"]>;
+
 type Machines<S extends ServerSpec> = S extends { readonly stateMachines: infer M } ? Names<M> : never;
 
 type OwnFields<S extends ServerSpec, Entity> = Entity extends keyof S["entities"] ? Names<S["entities"][Entity]["fields"]> : string;
+
 type Renamed<Field extends string, Rename> = Field extends keyof Rename ? (Rename[Field] extends string ? Rename[Field] : Field) : Field;
 
 /** The fields a DTO carries, by the names they have on the wire. */
@@ -78,12 +64,15 @@ type DtoFields<S extends ServerSpec, Dto> = Dto extends keyof S["dtos"]
       ? Renamed<([Pick] extends [never] ? Exclude<OwnFields<S, Entity>, Omit> : Pick) & string, Rename> | (Extra & string)
       : string
   : string;
+
 /** What a client can read of one: which bookkeeping fields the entity has is left to the validator. */
 type ReadFields<S extends ServerSpec, Dto> = DtoFields<S, Dto> | EntityMetaFieldName;
 
 /** The DTO behind an operation when it is used for a list, for one record, or to send a form. */
 type ListDto<Op> = Op extends { readonly kind: "resource"; readonly listDto: infer D } ? D : Op extends { readonly kind: "query"; readonly outputDto: infer D } ? D : never;
+
 type DetailDto<Op> = Op extends { readonly kind: "resource"; readonly detailDto: infer D } ? D : Op extends { readonly kind: "query"; readonly outputDto: infer D } ? D : never;
+
 type WriteDto<Op> = Op extends { readonly kind: "resource" }
   ? (Op extends { readonly createDto?: infer C } ? Exclude<C, undefined> : never) | (Op extends { readonly updateDto?: infer U } ? Exclude<U, undefined> : never)
   : Op extends { readonly kind: "command"; readonly inputDto?: infer D }
@@ -91,7 +80,9 @@ type WriteDto<Op> = Op extends { readonly kind: "resource" }
     : never;
 
 type Sources<S extends ServerSpec> = OperationsOfKind<S, "resource" | "query">;
+
 type Submits<S extends ServerSpec> = OperationsOfKind<S, "resource" | "command">;
+
 /** Distributes, so that a resource with two write DTOs takes the fields of either. */
 type EachDto<S extends ServerSpec, Dto> = Dto extends unknown ? DtoFields<S, Dto> : never;
 
@@ -100,6 +91,7 @@ type EachDto<S extends ServerSpec, Dto> = Dto extends unknown ? DtoFields<S, Dto
 // ---------------------------------------------------------------------------
 
 type Params = Readonly<Record<string, Expr<unknown>>>;
+
 type TransitionTargets<S extends ServerSpec> = {
   [M in Machines<S>]: {
     readonly kind: "triggerTransition";
@@ -121,6 +113,7 @@ type Trigger<S extends ServerSpec, Route extends string, View extends string> = 
 };
 
 type Column<Field extends string, Route extends string> = Omit<ColumnDef, "field" | "linkToRoute"> & { readonly field: Field; readonly linkToRoute?: Route };
+
 type FieldItem = NonNullable<DetailSectionDef["fields"]>[number];
 
 type ListFor<S extends ServerSpec, Route extends string, View extends string, Source extends Sources<S>, Field extends string> = Omit<
@@ -213,7 +206,7 @@ export type ClientFor<S extends ServerSpec, Route extends string, View extends s
 // ---------------------------------------------------------------------------
 
 /** Rules for fields name fields the entity has and permissions the server declares. */
-type CheckFieldAccess<S> = S extends { readonly entities: infer E; readonly security: { readonly permissions: infer P; readonly fieldAccess: infer A } }
+export type CheckFieldAccess<S> = S extends { readonly entities: infer E; readonly security: { readonly permissions: infer P; readonly fieldAccess: infer A } }
   ? {
       readonly security: {
         readonly fieldAccess: {
@@ -228,26 +221,3 @@ type CheckFieldAccess<S> = S extends { readonly entities: infer E; readonly secu
       };
     }
   : unknown;
-
-export function defineServer<const S extends Omit<ServerSpec, "dslVersion">>(server: S & { readonly ui?: never } & CheckFieldAccess<S>): S & { readonly dslVersion: "0.1.0" } {
-  return { dslVersion: "0.1.0", ...server };
-}
-
-/**
- * A client of `server`. Views are written as plain objects (`kind: "listView"`)
- * rather than with `view.list(...)`, whose result no longer knows its names.
- */
-export function defineClient<const S extends ServerSpec, const Route extends string, const View extends string>(_server: S, client: ClientFor<S, Route, View>): ClientSpec {
-  return client as unknown as ClientSpec;
-}
-
-/** Puts a server and its clients together. There must be at least one client. */
-export function defineSystem<const C extends Readonly<Record<string, ClientSpec>>>(system: {
-  readonly server: ServerSpec;
-  readonly clients: C & (keyof C extends never ? { readonly "✖": "a system needs at least one client" } : unknown);
-}): SystemSpec {
-  // Without a server it is still a system, so that what is missing is reported when it is compiled.
-  const given = system as Partial<SystemSpec> | null;
-  if (given?.server !== undefined && given.clients !== undefined) return system;
-  return { server: { dslVersion: "0.1.0" } as ServerSpec, clients: {}, ...given };
-}

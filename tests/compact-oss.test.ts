@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { calcomApp } from "../src/examples/calcom/app.ts";
-import { calcomCompact } from "../src/examples/calcom/compact.ts";
-import { ghostApp } from "../src/examples/ghost/app.ts";
-import { ghostCompact } from "../src/examples/ghost/compact.ts";
-import { planeApp } from "../src/examples/plane/app.ts";
-import { planeCompact } from "../src/examples/plane/compact.ts";
-import { goGenerator } from "../src/generators/go/index.ts";
-import { sqliteGenerator } from "../src/generators/sql/index.ts";
-import { authoringLayerOf, validateApp, type AppIR, type AppSpec } from "../src/toolkit.ts";
+import { calcomApp } from "../examples/apps/calcom/app.ts";
+import { calcomCompact } from "../examples/apps/calcom/compact.ts";
+import { ghostApp } from "../examples/apps/ghost/app.ts";
+import { ghostCompact } from "../examples/apps/ghost/compact.ts";
+import { planeApp } from "../examples/apps/plane/app.ts";
+import { planeCompact } from "../examples/apps/plane/compact.ts";
+import { goGenerator } from "../examples/generators/go/index.ts";
+import { sqliteGenerator } from "../examples/generators/sql/index.ts";
+import { authoringLayerOf, validateApp, type AppIR, type AppSpec } from "../examples/toolkit/internals.ts";
 import { compile } from "./helpers.ts";
 
 /**
@@ -215,8 +215,8 @@ for (const pair of pairs) {
     });
 
     it("is the shorter of the two", () => {
-      const written = lineCount(`../src/examples/${pair.folder}/app.ts`);
-      const derived = lineCount(`../src/examples/${pair.folder}/compact.ts`);
+      const written = lineCount(`../examples/apps/${pair.folder}/app.ts`);
+      const derived = lineCount(`../examples/apps/${pair.folder}/compact.ts`);
       assert.ok(derived < written * 0.85, `${derived} lines against ${written}`);
     });
   });
