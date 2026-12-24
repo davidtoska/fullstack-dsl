@@ -47,7 +47,8 @@ jobs:
       - run: npm ci
       # Without Elm the tests that compile its clients are skipped; here that has to be a failure.
       - run: npm install --no-save elm@0.19.3-0 && npx elm --version
-      - run: node -e "import('./examples/apps/clients.ts').then(({ findElm }) => process.exit(findElm() ? 0 : 1))"
+      - run: |
+          node -e "import('./examples/apps/clients.ts').then(({ findElm }) => process.exit(findElm() ? 0 : 1))"
       - run: npm run test:fast
       - run: npm run example
 
