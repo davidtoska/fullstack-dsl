@@ -93,6 +93,9 @@ export interface ApiContext {
 }
 
 export const SESSION_PATH = "/api/session";
+const PASSWORD_PATH = `${SESSION_PATH}/password`;
+const MEMBERS_PATH = "/api/workspace/members";
+const RESET_PATH = `${MEMBERS_PATH}/{id}/password`;
 
 const SERVED = new Set(["list", "get", "create", "update", "archive", "restore", "delete", "transition", "history", "exportCsv"]);
 
@@ -186,7 +189,7 @@ export function buildApi(context: ApiContext): ApiBuild {
   for (const action of resolved.actions) {
     const base = { id: action.id, kind: action.kind, method: action.http.method, path: action.http.path, status: action.http.successStatus };
     const path = `operations.${action.operation}`;
-    const clash = [...context.pages, SESSION_PATH].find((page) => overlap(page, action.http.path));
+    const clash = [...context.pages, SESSION_PATH, PASSWORD_PATH, MEMBERS_PATH, RESET_PATH].find((page) => overlap(page, action.http.path));
     if (clash !== undefined) {
       report("GO_API_PATH_TAKEN", path, `"${action.id}" would answer at "${action.http.path}", where the application already has "${clash}"; the JSON API leaves it out.`);
       continue;
@@ -274,7 +277,10 @@ export function appContract(ir: AppIR, api: ApiBuild, cookieName: string): Json 
       const { list } = own;
       if (list !== undefined && Array.isArray(operation["parameters"])) {
         const known = new Set(["cursor", "limit", "page", "pageSize", ...list.filters, ...(list.search ? ["q"] : []), ...(list.sortable.length > 0 ? ["sort"] : [])]);
-        operation["parameters"] = operation["parameters"].filter((p) => known.has(String(object(p)["name"])));
+        const parameters = operation["parameters"].filter((p) => known.has(String(object(p)["name"])));
+        // maxSearch in runtime/pages.go.
+        for (const p of parameters) if (object(p)["name"] === "q") object(p)["schema"] = { type: "string", maxLength: 200 };
+        operation["parameters"] = parameters;
       }
       if (["create", "update", "archive", "restore", "transition"].includes(own.kind)) {
         object(operation["responses"])["204"] = { description: "Done, and the record is now one the caller may not read." };
@@ -291,6 +297,11 @@ export function appContract(ir: AppIR, api: ApiBuild, cookieName: string): Json 
   const problem = (description: string): Json => ({ description, content: { "application/problem+json": { schema: { $ref: `#/components/schemas/${problemRef}` } } } });
   const session = { description: "Who is signed in.", content: { "application/json": { schema: { $ref: `#/components/schemas/${sessionName}` } } } };
   const failure = problem("Any other failure.");
+  if (ir.spec.security.defaultRateLimit !== undefined) {
+    for (const item of Object.values(paths)) {
+      for (const operation of Object.values(object(item))) object(object(operation)["responses"])["429"] ??= problem("Too many requests; Retry-After says when to come back.");
+    }
+  }
   schemas[sessionName] = {
     type: "object",
     description: "The signed-in user, and what they may do.",
@@ -303,8 +314,9 @@ export function appContract(ir: AppIR, api: ApiBuild, cookieName: string): Json 
         description: "Permission -> the scopes it is held with. For deciding what to offer; the server decides what is allowed.",
         additionalProperties: { type: "array", items: { type: "string", enum: ["all", "department", "own", "team", "tenant"] } },
       },
+      mustChangePassword: { type: "boolean", description: `Someone else chose the password. Until it is replaced with PUT ${PASSWORD_PATH}, everything else answers 403 with the code password_change_required.` },
     },
-    required: ["user", "workspace", "roles", "permissions"],
+    required: ["user", "workspace", "roles", "permissions", "mustChangePassword"],
   };
   paths[SESSION_PATH] = {
     get: { operationId: "getSession", summary: "Who is signed in", tags: ["session"], responses: { "200": session, "401": problem("Nobody is signed in."), default: failure }, security },
@@ -326,6 +338,46 @@ export function appContract(ir: AppIR, api: ApiBuild, cookieName: string): Json 
       security: [],
     },
     delete: { operationId: "signOut", summary: "Sign out", tags: ["session"], responses: { "204": { description: "Signed out." }, default: failure }, security: [] },
+  };
+  const signedOut = problem("Nobody is signed in.");
+  const forbidden = problem("Not an administrator, or their own account.");
+  paths[PASSWORD_PATH] = {
+    put: {
+      operationId: "changePassword",
+      summary: "Change one's own password",
+      description: "Ends every other session of the user.",
+      tags: ["session"],
+      requestBody: {
+        required: true,
+        content: { "application/json": { schema: { type: "object", properties: { currentPassword: { type: "string", writeOnly: true }, newPassword: { type: "string", writeOnly: true } }, required: ["currentPassword", "newPassword"] } } },
+      },
+      responses: { "204": { description: "The password was changed." }, "401": signedOut, "422": problem("The current password is wrong, or the new one is not accepted."), "429": problem("Too many wrong attempts."), default: failure },
+      security,
+    },
+  };
+  let memberName = "WorkspaceMember";
+  while (schemas[memberName] !== undefined) memberName += "Info";
+  schemas[memberName] = {
+    type: "object",
+    description: "Someone with an account in the workspace, as its administrator sees them.",
+    properties: { id: text, name: text, email: { type: "string", format: "email" }, role: text, teamId: { type: ["string", "null"] }, blocked: { type: "boolean" }, mustChangePassword: { type: "boolean" } },
+    required: ["id", "name", "email", "role", "teamId", "blocked", "mustChangePassword"],
+  };
+  const list = { type: "object", properties: { items: { type: "array", items: { $ref: `#/components/schemas/${memberName}` } } }, required: ["items"] };
+  paths[MEMBERS_PATH] = {
+    get: { operationId: "listMembers", summary: "Members of the workspace", tags: ["session"], responses: { "200": { description: "Every member.", content: { "application/json": { schema: list } } }, "401": signedOut, "403": forbidden, default: failure }, security },
+  };
+  const temporary = { type: "object", properties: { temporaryPassword: { type: "string", readOnly: true } }, required: ["temporaryPassword"] };
+  paths[RESET_PATH] = {
+    post: {
+      operationId: "resetMemberPassword",
+      summary: "Give a member a temporary password",
+      description: "Signs the member out everywhere. The password is answered this once, and must be replaced at the next sign-in.",
+      tags: ["session"],
+      parameters: [{ name: "id", in: "path", required: true, schema: text }],
+      responses: { "200": { description: "The temporary password.", content: { "application/json": { schema: temporary } } }, "401": signedOut, "403": forbidden, "404": problem("There is no such member."), default: failure },
+      security,
+    },
   };
   const used = new Set(Object.values(paths).flatMap((item) => Object.values(object(item)).flatMap((operation) => object(operation)["tags"] as string[])));
   document["tags"] = [...(document["tags"] as Json[]).filter((tag) => used.has(String(tag["name"]))), { name: "session" }];

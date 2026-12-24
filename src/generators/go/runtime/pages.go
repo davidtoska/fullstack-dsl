@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -79,6 +81,9 @@ func (s *Server) base(w http.ResponseWriter, r *http.Request, a *Actor, title st
 		p.Barred = true
 		return p
 	}
+	if a.MustChange {
+		return p // every other page leads back to choosing a password
+	}
 	p.Members = a.Admin
 	for _, group := range s.m.Nav {
 		vm := NavGroupVM{Label: group.Label}
@@ -105,7 +110,7 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, data any
 	}
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
-		log.Printf("render %s: %v", name, err)
+		slog.Error("rendering a page", "page", name, "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
@@ -151,6 +156,7 @@ type ErrorPage struct {
 	Page
 	Status  int
 	Message string
+	Request string // the id to quote when asking for help; only when the fault is ours
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, a *Actor, status int, err error) {
@@ -162,9 +168,15 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, a *Actor, status i
 		key = "error.forbidden"
 	case http.StatusConflict:
 		key = "error.conflict"
+	case http.StatusBadRequest:
+		key = "error.malformedForm"
+	}
+	if err != nil && busy(err) {
+		w.Header().Set("Retry-After", retrySoon)
+		status, key = http.StatusServiceUnavailable, "error.busy"
 	}
 	if status >= 500 && err != nil {
-		log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+		logError(r, err)
 	}
 	s.failSaying(w, r, a, status, key)
 }
@@ -172,7 +184,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, a *Actor, status i
 // failSaying shows the error page with a specific message.
 func (s *Server) failSaying(w http.ResponseWriter, r *http.Request, a *Actor, status int, key string) {
 	message := s.m.msg(key)
-	s.render(w, status, "error", ErrorPage{Page: s.base(w, r, a, message), Status: status, Message: message})
+	page := ErrorPage{Page: s.base(w, r, a, message), Status: status, Message: message}
+	if status >= 500 {
+		page.Request = infoOf(r.Context()).ID
+	}
+	s.render(w, status, "error", page)
 }
 
 // failWith maps the errors of the data layer to a status.
@@ -200,7 +216,12 @@ func (s *Server) href(route, id string) string {
 // localPath accepts only a path on this site, so a crafted link cannot send
 // someone elsewhere after signing in or submitting a form.
 func localPath(p, fallback string) string {
-	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n") {
+	// Browsers drop control characters and read a backslash as a slash, so "/\t/evil.example" is another site to them.
+	if strings.ContainsFunc(p, func(c rune) bool { return c < 0x20 || c == 0x7f || c == '\\' }) {
+		return fallback
+	}
+	u, err := url.Parse(p)
+	if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return fallback
 	}
 	return p
@@ -239,8 +260,14 @@ type RowVM struct {
 func (s *Server) present(ctx context.Context, a *Actor, ent *Entity, recs []Record, fields []ViewField, rowRoute string) ([]RowVM, error) {
 	// Resolve every reference on the page with one query per target entity.
 	wanted := map[string]map[string]bool{}
+	people := map[string]string{}
 	for _, vf := range fields {
 		f := ent.field(vf.Field)
+		if f != nil && f.User {
+			for _, rec := range recs {
+				people[rec.text(f.Name)] = ""
+			}
+		}
 		if f == nil || f.Kind != "ref" {
 			continue
 		}
@@ -266,6 +293,10 @@ func (s *Server) present(ctx context.Context, a *Actor, ent *Entity, recs []Reco
 		labels[target] = found
 	}
 
+	if err := s.userNames(ctx, a, people); err != nil {
+		return nil, err
+	}
+
 	rows := make([]RowVM, 0, len(recs))
 	for _, rec := range recs {
 		row := RowVM{ID: rec.text(ent.Key), F: map[string]Value{}, Is: map[string]bool{}}
@@ -283,6 +314,9 @@ func (s *Server) present(ctx context.Context, a *Actor, ent *Entity, recs []Reco
 				continue
 			}
 			value := s.display(f, rec[f.Name], labels)
+			if f.User && !value.Null {
+				value.Text = firstOf(people[value.Text], s.m.msg("history.someone"))
+			}
 			if vf.Link != "" && !value.Null {
 				if f.Kind == "ref" {
 					value.Href = s.href(vf.Link, rec.text(f.Name))
@@ -363,6 +397,7 @@ type ListPage struct {
 	Rows         []RowVM
 	Search       bool
 	Query        string
+	QueryMax     int
 	Filters      []*FieldVM
 	Filtered     bool
 	ClearHref    string
@@ -381,6 +416,9 @@ type SortVM struct {
 	Href string
 	Dir  string
 }
+
+// maxSearch is how long a text may be searched for. SQLite gives up on a very long one.
+const maxSearch = 200
 
 // searchPredicate finds text anywhere in the fields the entity is searched in.
 // Only those the actor may see: a match in another would tell what is in it.
@@ -414,7 +452,7 @@ func (s *Server) listPage(view *View) pageFunc {
 			return
 		}
 		params := r.URL.Query()
-		page := ListPage{Page: s.base(w, r, a, view.Title), Search: view.Search, Sort: map[string]SortVM{}, Can: map[string]bool{}, Href: map[string]string{}}
+		page := ListPage{Page: s.base(w, r, a, view.Title), Search: view.Search, QueryMax: maxSearch, Sort: map[string]SortVM{}, Can: map[string]bool{}, Href: map[string]string{}}
 
 		q := newQuery()
 		where := []string{s.rowFilter(q, a, ent, "read", scopes)}
@@ -430,7 +468,11 @@ func (s *Server) listPage(view *View) pageFunc {
 			page.ArchivedHref = withQuery(r, map[string]string{"archived": map[bool]string{true: "", false: "1"}[page.Archived], "page": ""})
 		}
 
-		if page.Query = strings.TrimSpace(params.Get("q")); view.Search && page.Query != "" && len(ent.Search) > 0 {
+		page.Query = strings.TrimSpace(params.Get("q"))
+		if long := []rune(page.Query); len(long) > maxSearch {
+			page.Query = string(long[:maxSearch])
+		}
+		if view.Search && page.Query != "" && len(ent.Search) > 0 {
 			where = append(where, searchPredicate(q, a, ent, page.Query))
 			page.Filtered = true
 		}
@@ -450,12 +492,15 @@ func (s *Server) listPage(view *View) pageFunc {
 			case "bool":
 				vm.Options = append(vm.Options, Option{Value: "1", Label: s.m.msg("value.yes")}, Option{Value: "0", Label: s.m.msg("value.no")})
 			case "ref":
-				choices, err := s.choices(ctx, a, view.Lookups[name], selected)
+				choices, more, err := s.choices(ctx, a, view.Lookups[name], selected)
 				if err != nil {
 					s.fail(w, r, a, http.StatusInternalServerError, err)
 					return
 				}
 				vm.Options = append(vm.Options, choices...)
+				if more {
+					vm.Note = s.m.msg("form.firstChoices", maxChoices)
+				}
 			default:
 				continue
 			}
@@ -503,11 +548,7 @@ func (s *Server) listPage(view *View) pageFunc {
 			if desc {
 				direction = "DESC"
 			}
-			collate := ""
-			if f.Kind == "string" || f.Kind == "text" {
-				collate = " COLLATE NOCASE"
-			}
-			order = "t." + quote(f.Column) + collate + " " + direction + ", " + key
+			order = f.sorted() + " " + direction + ", " + key
 		}
 
 		size := view.PageSize
@@ -617,7 +658,7 @@ func (s *Server) recordConditions(ctx context.Context, q *query, a *Actor, ent *
 	if machine := s.m.Machines[view.Machine]; machine != nil {
 		for _, t := range machine.Transitions {
 			conds = append(conds, s.permission(ctx, q, a, ent, "can.move."+t.Action, view.Transitions[t.Action]))
-			if t.Guard != "" {
+			if t.Guard != "" && !t.GuardAsks {
 				conds = append(conds, condition{"guard." + t.Action, t.Guard})
 			}
 		}
@@ -664,6 +705,8 @@ func (s *Server) detailPage(view *View) pageFunc {
 			s.failWith(w, r, a, err)
 			return
 		}
+		// What refers to the record has its key as the record does, not as the address happens to spell it.
+		id = firstOf(rec.text(ent.Key), id)
 		rows, err := s.present(ctx, a, ent, []Record{rec}, view.Fields, "")
 		if err != nil {
 			s.fail(w, r, a, http.StatusInternalServerError, err)
@@ -700,7 +743,7 @@ func (s *Server) detailPage(view *View) pageFunc {
 					}
 					vm.Inputs = append(vm.Inputs, s.fieldVM(input, widget, input.Required))
 				}
-				if t.Guard != "" && !rec.is("guard."+t.Action) {
+				if t.Guard != "" && !t.GuardAsks && !rec.is("guard."+t.Action) {
 					vm.Disabled, vm.Why = true, firstOf(t.GuardMessage, s.m.msg("error.transitionGuard"))
 				}
 				page.Transitions = append(page.Transitions, vm)
@@ -773,8 +816,18 @@ func (s *Server) presentHistory(ctx context.Context, a *Actor, ent *Entity, entr
 				continue
 			}
 			show := func(v any) string {
+				if redacted, _ := change["redacted"].(bool); redacted {
+					return s.m.msg("history.redacted")
+				}
 				if v == nil {
 					return "—"
+				}
+				if f.User {
+					who := map[string]string{fmt.Sprint(v): ""}
+					if err := s.userNames(ctx, a, who); err != nil {
+						return s.m.msg("history.someone")
+					}
+					return firstOf(who[fmt.Sprint(v)], s.m.msg("history.someone"))
 				}
 				if f.Kind == "ref" {
 					if found, err := s.labels(ctx, a, s.m.Entities[f.Ref], []string{fmt.Sprint(v)}); err == nil {
@@ -785,7 +838,7 @@ func (s *Server) presentHistory(ctx context.Context, a *Actor, ent *Entity, entr
 					minor, _ := m["Minor"].(float64)
 					return s.formatMoney(Money{Minor: int64(minor), Currency: fmt.Sprint(m["Currency"])})
 				}
-				return s.display(f, v, nil).Text
+				return s.display(f, normalize(f, v), nil).Text
 			}
 			vm.Changes = append(vm.Changes, ChangeVM{Label: f.Label, From: show(change["from"]), To: show(change["to"])})
 		}
@@ -805,8 +858,54 @@ type FormPage struct {
 	Cancel  string
 	F       map[string]*FieldVM
 	Errors  []string
-	Version string
+	Version string // which state of the record the form shows; saving is refused once there is another
 	Record  RecordActions
+}
+
+// seenAs names the state of a record that a form shows: its version, or for a
+// record without one a digest of the form's own fields and the state it is in.
+func seenAs(view *View, ent *Entity, rec Record) string {
+	if ent.has("version") {
+		return rec.text("version")
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%q", rec.text(ent.State))
+	for _, ff := range view.Form {
+		// The digest is sent to the browser, and a short secret could be guessed from it.
+		if f := ent.field(ff.Field); f != nil && f.Hidden {
+			continue
+		}
+		fmt.Fprintf(h, "%q=%q", ff.Field, fmt.Sprint(rec[ff.Field]))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// showSaved puts what is now stored beside the fields where something else was typed.
+func (s *Server) showSaved(ctx context.Context, a *Actor, ent *Entity, page *FormPage, latest Record) {
+	var fields []ViewField
+	for name := range page.F {
+		fields = append(fields, ViewField{Field: name})
+	}
+	rows, err := s.present(ctx, a, ent, []Record{latest}, fields, "")
+	if err != nil {
+		return
+	}
+	for name, vm := range page.F {
+		f := ent.field(name)
+		if f.Hidden {
+			continue
+		}
+		stored := *vm
+		stored.Options, stored.Currencies = nil, nil
+		stored.fill(f, latest[name])
+		same := stored.shows(f, vm.Value, vm.Currency)
+		if f.Kind == "bool" {
+			same = stored.Checked == vm.Checked
+		}
+		if !vm.Disabled && !same {
+			vm.Hint = s.m.msg("form.saved", firstOf(rows[0].F[name].Text, "—"))
+		}
+	}
 }
 
 func (s *Server) formPage(view *View) pageFunc {
@@ -867,9 +966,7 @@ func (s *Server) formPage(view *View) pageFunc {
 		page.Cancel = firstOf(s.href(view.Cancel, id), s.m.HomePath)
 		if edit {
 			page.Record = s.recordActions(view, ent, before, r.URL.Path)
-			if ent.has("version") {
-				page.Version = before.text("version")
-			}
+			page.Version = seenAs(view, ent, before)
 			if detail := s.href(ent.Detail, id); detail != "" {
 				page.Cancel = detail
 			}
@@ -881,7 +978,11 @@ func (s *Server) formPage(view *View) pageFunc {
 				s.fail(w, r, a, http.StatusBadRequest, nil)
 				return
 			}
+			// What was seen stays what was seen until a conflict has been shown, also when the form comes back for another reason.
+			page.Version = r.PostForm.Get("version")
 		}
+		// Someone else has saved since the form was opened: what it shows is not what is stored.
+		overtaken := submitted && edit && page.Version != seenAs(view, ent, before)
 		values := map[string]any{}
 		valid := true
 		for _, ff := range view.Form {
@@ -892,6 +993,9 @@ func (s *Server) formPage(view *View) pageFunc {
 			}
 			vm := s.fieldVM(f, ff.Widget, required[f.Name])
 			vm.Disabled = !accepts[f.Name] || !a.sets(f) || locked[f.Name] || (edit && f.Immutable)
+			if vm.Disabled && f.Hidden {
+				continue
+			}
 			page.F[f.Name] = vm
 			lookup, isRef := view.Lookups[f.Name]
 
@@ -899,18 +1003,38 @@ func (s *Server) formPage(view *View) pageFunc {
 			if !edit {
 				current = f.Default
 			}
-			vm.fill(f, current)
+			if edit && f.Hidden && current != nil {
+				vm.withhold(s, f)
+			} else {
+				vm.fill(f, current)
+			}
+			stored := ""
+			if edit {
+				stored = vm.Value
+			}
 
-			if submitted && !vm.Disabled {
+			// What was shown and comes back unchanged is not a change, and is not judged as one:
+			// it may have more to it than the control shows, or not be the actor's to choose.
+			// A required field that has nothing still asks for something.
+			kept := edit && vm.untouched(f, r.PostForm) && (current != nil || !vm.Required || f.Kind == "bool")
+			chosen := ""
+			if submitted && !vm.Disabled && !kept {
 				vm.echo(r.PostForm)
 				value, message := s.parseField(f, required[f.Name], r.PostForm)
 				if message == "" && value != nil && isRef {
-					allowed, err := s.mayReference(ctx, a, lookup, fmt.Sprint(value))
+					key, allowed, err := s.mayReference(ctx, a, lookup, fmt.Sprint(value))
 					if err != nil {
 						s.fail(w, r, a, http.StatusInternalServerError, err)
 						return
 					}
-					if !allowed {
+					switch {
+					case allowed:
+						value, vm.Value, chosen = key, key, key
+					case overtaken:
+						// Most likely what the form was opened with. It is not the actor's to put back;
+						// saving is refused below, and the form then shows what is stored now.
+						value = before[f.Name]
+					default:
 						message = s.m.msg("error.choice")
 					}
 				}
@@ -921,12 +1045,26 @@ func (s *Server) formPage(view *View) pageFunc {
 				}
 			}
 			if isRef {
-				choices, err := s.choices(ctx, a, lookup, vm.Value)
+				choices, more, err := s.choices(ctx, a, lookup, vm.Value)
 				if err != nil {
 					s.fail(w, r, a, http.StatusInternalServerError, err)
 					return
 				}
+				if more {
+					vm.Note = strings.TrimSpace(vm.Note + " " + s.m.msg("form.firstChoices", maxChoices))
+				}
 				vm.Options = append([]Option{{Label: s.m.msg("form.choose")}}, choices...)
+				for _, value := range []string{stored, chosen} {
+					if vm.Options, err = s.withStored(ctx, a, lookup, vm.Options, value); err != nil {
+						s.fail(w, r, a, http.StatusInternalServerError, err)
+						return
+					}
+				}
+				// Left at "Choose", a refused choice would clear the reference at the next save.
+				if !offers(vm.Options, vm.Value) {
+					vm.Value = stored
+				}
+				vm.selectValue(vm.Value)
 			}
 		}
 
@@ -935,14 +1073,7 @@ func (s *Server) formPage(view *View) pageFunc {
 			return
 		}
 		if valid {
-			var version *int64
-			if edit && ent.has("version") {
-				if v, err := strconv.ParseInt(r.PostForm.Get("version"), 10, 64); err == nil {
-					version = &v
-					page.Version = r.PostForm.Get("version")
-				}
-			}
-			saved, err := s.save(ctx, a, ent, action, scopes, id, before, values, version)
+			saved, err := s.save(ctx, a, ent, action, scopes, id, values, func(rec Record) bool { return seenAs(view, ent, rec) == page.Version })
 			if err == nil {
 				s.flash(w, "ok", s.m.msg("flash.saved"))
 				target := firstOf(s.href(view.Success, saved), s.href(ent.Detail, saved), s.m.HomePath)
@@ -958,11 +1089,12 @@ func (s *Server) formPage(view *View) pageFunc {
 					page.Errors = append(page.Errors, rejected.Message)
 				}
 			case errors.Is(err, errConflict):
-				// Someone else saved first. Keep what was typed, and take the new version so the next save can land.
+				// Someone else saved first. Keep what was typed beside what they saved, and take the new version so the next save can land.
 				page.Errors = append(page.Errors, s.m.msg("error.conflict"))
 				cq := newQuery()
 				if latest, err := s.one(ctx, s.db, a, ent, id, s.rowFilter(cq, a, ent, "update", scopes), cq, nil); err == nil {
-					page.Version = latest.text("version")
+					page.Version = seenAs(view, ent, latest)
+					s.showSaved(ctx, a, ent, &page, latest)
 				}
 			default:
 				s.failWith(w, r, a, err)
@@ -976,7 +1108,10 @@ func (s *Server) formPage(view *View) pageFunc {
 // save creates or updates one record in a transaction, with its audit entry.
 // Every write of a form or a request comes through here, so this is where a
 // field the actor may not set is stopped, whatever the caller let through.
-func (s *Server) save(ctx context.Context, a *Actor, ent *Entity, action *Action, scopes []string, id string, before Record, values map[string]any, version *int64) (string, error) {
+// The record is read again once nobody else can write: what is compared with
+// it, and whether it may still be changed, cannot be overtaken. Seen says
+// whether that is the record the caller had in view; nil is for not asking.
+func (s *Server) save(ctx context.Context, a *Actor, ent *Entity, action *Action, scopes []string, id string, values map[string]any, seen func(Record) bool) (string, error) {
 	for name := range values {
 		if f := ent.field(name); f != nil && !a.sets(f) {
 			return "", &writeError{Field: name, Message: s.m.msg("error.fieldForbidden"), Code: "field_forbidden"}
@@ -1007,12 +1142,37 @@ func (s *Server) save(ctx context.Context, a *Actor, ent *Entity, action *Action
 		return created, tx.Commit()
 	}
 
+	if id, err = s.storedKey(ctx, tx, a, ent, id); err != nil {
+		return "", err
+	}
+	q := newQuery()
+	before, err := s.one(ctx, tx, a, ent, id, s.rowFilter(q, a, ent, "update", scopes), q, nil)
+	if err != nil {
+		return "", err
+	}
+	if seen != nil && !seen(before) {
+		return "", errConflict
+	}
+	var state *State
+	if machine := s.m.Machines[ent.Machine]; machine != nil {
+		state = machine.state(before.text(ent.State))
+	}
+	if state != nil && state.ReadOnly {
+		return "", &writeError{Message: s.m.msg("error.readOnly"), Code: "read_only", Status: http.StatusConflict}
+	}
 	changes := diff(ent, before, values)
 	if len(changes) == 0 {
 		return id, nil
 	}
-	q := newQuery()
-	if err := s.updateRecord(ctx, tx, a, ent, id, values, s.rowFilter(q, a, ent, "update", scopes), q, version); err != nil {
+	changed := map[string]any{}
+	for name := range changes {
+		if f := ent.field(name); (f != nil && f.Immutable) || (state != nil && slices.Contains(state.LockFields, name)) {
+			return "", &writeError{Field: name, Message: s.m.msg("error.readOnly"), Code: "read_only"}
+		}
+		changed[name] = values[name]
+	}
+	q = newQuery()
+	if err := s.updateRecord(ctx, tx, a, ent, id, changed, s.rowFilter(q, a, ent, "update", scopes), q); err != nil {
 		return "", err
 	}
 	if err := s.audit(ctx, tx, a, ent, id, "update", "", changes); err != nil {
@@ -1141,6 +1301,9 @@ func (s *Server) changeRecord(ctx context.Context, a *Actor, ent *Entity, action
 		return err
 	}
 	defer tx.Rollback()
+	if id, err = s.storedKey(ctx, tx, a, ent, id); err != nil {
+		return err
+	}
 	q := newQuery()
 	filter := s.rowFilter(q, a, ent, action.RowOp, scopes)
 	switch verb {

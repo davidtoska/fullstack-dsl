@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -35,6 +34,7 @@ type Actor struct {
 	Roles        []string
 	RoleLabels   []string
 	Admin        bool
+	MustChange   bool // signed in with a password someone else knows, and to choose their own before anything else
 
 	grants   map[string][]string // permission -> scopes held through any role
 	features map[string]bool
@@ -60,12 +60,12 @@ func (s *Server) loadActor(ctx context.Context, sessionID string) (*Actor, error
 	a := &Actor{grants: map[string][]string{}, features: map[string]bool{}}
 	var team, dept, plan sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT u."id", u."display_name", u."email", u."tenant_id", n."name", n."plan", u."team_id", u."department_id"
+		SELECT u."id", u."display_name", u."email", u."tenant_id", n."name", n."plan", u."team_id", u."department_id", u."must_change_password"
 		FROM `+quote(t["sessions"])+` AS s
 		JOIN `+quote(t["users"])+` AS u ON u."id" = s."user_id"
 		JOIN `+quote(t["tenants"])+` AS n ON n."id" = u."tenant_id"
 		WHERE s."id" = ? AND s."expires_at" > `+sqlNow+` AND u."disabled_at" IS NULL`, sessionID,
-	).Scan(&a.ID, &a.Name, &a.Email, &a.TenantID, &a.TenantName, &plan, &team, &dept)
+	).Scan(&a.ID, &a.Name, &a.Email, &a.TenantID, &a.TenantName, &plan, &team, &dept, &a.MustChange)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -281,7 +281,9 @@ func sessionKey(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, userID string) (string, error) {
+// startSession signs a user in with the password that was checked against hash.
+// Should the password have been replaced or the user blocked since, the session is not made.
+func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request, in *login) (string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -289,12 +291,35 @@ func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, userID
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	ttl := time.Duration(s.m.Session.TTLMinutes) * time.Minute
 	expires := time.Now().UTC().Add(ttl)
-	sessions := quote(s.m.Identity.Tables["sessions"])
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM `+sessions+` WHERE "expires_at" <= `+sqlNow); err != nil {
+	t := s.m.Identity.Tables
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return "", err
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO `+sessions+` ("id", "user_id", "expires_at") VALUES (?, ?, ?)`,
-		sessionKey(token), userID, expires.Format(timeLayout)); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+quote(t["sessions"])+` WHERE "expires_at" <= `+sqlNow); err != nil {
+		return "", err
+	}
+	var tenant string
+	err = tx.QueryRowContext(ctx, `SELECT "tenant_id" FROM `+quote(t["users"])+` WHERE "id" = ? AND "password_hash" = ? AND "disabled_at" IS NULL`, in.UserID, in.Hash).Scan(&tenant)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errCredentials
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+quote(t["sessions"])+` ("id", "user_id", "expires_at") VALUES (?, ?, ?)`,
+		sessionKey(token), in.UserID, expires.Format(timeLayout)); err != nil {
+		return "", err
+	}
+	detail := ""
+	if in.Failed > 0 {
+		detail = s.m.msg("security.afterFailures", in.Failed)
+	}
+	if err := s.record(ctx, tx, r, securityEvent{Tenant: tenant, Actor: in.UserID, Target: in.UserID, Event: "signedIn", Detail: detail}); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
 		return "", err
 	}
 	http.SetCookie(w, s.cookie(s.m.Session.CookieName, token, int(ttl.Seconds())))
@@ -306,66 +331,47 @@ func (s *Server) cookie(name, value string, maxAge int) *http.Cookie {
 	if s.m.Session.SameSite == "strict" {
 		sameSite = http.SameSiteStrictMode
 	}
-	return &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: s.secure, SameSite: sameSite}
+	return &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: s.cfg.SecureCookies, SameSite: sameSite}
 }
 
-func (s *Server) endSession(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(s.m.Session.CookieName); err == nil {
-		s.db.ExecContext(ctx, `DELETE FROM `+quote(s.m.Identity.Tables["sessions"])+` WHERE "id" = ?`, sessionKey(c.Value))
-	}
+func (s *Server) endSession(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	http.SetCookie(w, s.cookie(s.m.Session.CookieName, "", -1))
+	a, err := s.currentActor(r)
+	if a == nil || err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+quote(s.m.Identity.Tables["sessions"])+` WHERE "id" = ?`, s.sessionOf(r)); err != nil {
+		return err
+	}
+	if err := s.record(ctx, tx, r, securityEvent{Tenant: a.TenantID, Actor: a.ID, Target: a.ID, Event: "signedOut"}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Server) currentActor(r *http.Request) (*Actor, error) {
-	c, err := r.Cookie(s.m.Session.CookieName)
-	if err != nil || c.Value == "" {
+	key := s.sessionOf(r)
+	if key == "" {
 		return nil, nil
 	}
-	return s.loadActor(r.Context(), sessionKey(c.Value))
-}
-
-// ---------------------------------------------------------------------------
-// Failed sign-ins are counted per address and email, in memory
-// ---------------------------------------------------------------------------
-
-type limiter struct {
-	mu     sync.Mutex
-	window time.Duration
-	max    int
-	hits   map[string][]time.Time
-}
-
-func newLimiter(max int, window time.Duration) *limiter {
-	return &limiter{max: max, window: window, hits: map[string][]time.Time{}}
-}
-
-func (l *limiter) blocked(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.recent(key)) >= l.max
-}
-
-func (l *limiter) fail(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.hits[key] = append(l.recent(key), time.Now())
-	if len(l.hits) > 10_000 { // a bound on memory, not a policy
-		for k := range l.hits {
-			if len(l.recent(k)) == 0 {
-				delete(l.hits, k)
-			}
-		}
+	a, err := s.loadActor(r.Context(), key)
+	if a != nil {
+		info := infoOf(r.Context())
+		info.User, info.Tenant = a.ID, a.TenantID
 	}
+	return a, err
 }
 
-func (l *limiter) recent(key string) []time.Time {
-	cutoff := time.Now().Add(-l.window)
-	kept := l.hits[key][:0]
-	for _, t := range l.hits[key] {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
+// sessionOf is the key of the session a request belongs to, or empty without one.
+func (s *Server) sessionOf(r *http.Request) string {
+	c, err := r.Cookie(s.m.Session.CookieName)
+	if err != nil || c.Value == "" {
+		return ""
 	}
-	l.hits[key] = kept
-	return kept
+	return sessionKey(c.Value)
 }

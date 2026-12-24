@@ -32,9 +32,17 @@ export interface AuthoringLayer {
   readonly renames?: true;
   /** The layer above, when what this one expanded was itself written by a layer. */
   readonly above?: AuthoringLayer;
+  /** Nothing was expanded, because what the author wrote has the wrong shape: the specification is empty, and `diagnostics` are the whole answer. */
+  readonly standIn?: true;
+  /** What this layer was given to expand, so that the level it is written in can be shown. */
+  readonly source?: object;
 }
 
-const layers = new WeakMap<object, AuthoringLayer>();
+// Held by the process, not by this module: a command line installed globally and a specification
+// that imports the library from its own node_modules are two copies that must find the same records.
+const REGISTRY = Symbol.for("fullstack-dsl.authoring-layers");
+const shared = globalThis as { [REGISTRY]?: WeakMap<object, AuthoringLayer> };
+const layers = (shared[REGISTRY] ??= new WeakMap<object, AuthoringLayer>());
 
 /** Records how `spec` was produced. Kept for as long as that very object is. */
 export function attachAuthoringLayer<T extends object>(spec: T, layer: AuthoringLayer): T {

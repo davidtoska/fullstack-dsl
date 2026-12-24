@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { e, f, stableStringify, type AppIR, type AppSpec } from "../src/index.ts";
+import { e, f, resolveEntities, stableStringify, type AppIR, type AppSpec, type EntityDef, type FieldMap } from "../src/toolkit.ts";
 import { buildRelationalSchema, identifier, renderDdl, sqliteGenerator, type SqlGeneratorOptions } from "../src/generators/sql/index.ts";
 import { invoicingApp } from "../src/examples/invoicing/app.ts";
-import { base, compile, Project, taskFields, taskWith, withApp } from "./helpers.ts";
+import { base, compile, expectDiagnostic, Project, taskFields, taskWith, withApp } from "./helpers.ts";
 
 const sqlFor = (spec: AppSpec, options: SqlGeneratorOptions = {}) => {
   const out = sqliteGenerator.generate(compile(spec), options);
@@ -340,8 +340,278 @@ test("SQLite honours cascade, set-null, partial uniqueness, full-text search, an
   db.prepare(`DELETE FROM invoices WHERE id = ?`).run(INVOICE);
   assert.equal(db.prepare("SELECT count(*) AS n FROM invoice_lines").get()?.["n"], 0);
 
-  // The audit log accepts inserts and refuses updates.
-  db.prepare(`INSERT INTO sys_audit_log (entity, entity_id, action) VALUES ('Invoice', ?, 'deleted')`).run(INVOICE);
+  // The audit log accepts inserts, and refuses everything that would change what it says.
+  const log = db.prepare(`INSERT INTO sys_audit_log (entity, entity_id, action, occurred_at) VALUES ('Invoice', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))`);
+  log.run(INVOICE, "deleted", "0 days");
   assert.throws(() => db.prepare(`UPDATE sys_audit_log SET action = 'edited'`).run(), /append-only/);
+  assert.throws(() => db.prepare(`DELETE FROM sys_audit_log`).run(), /append-only/);
+  assert.throws(() => db.prepare(`REPLACE INTO sys_audit_log (id, entity, entity_id, action) VALUES (1, 'x', 'x', 'x')`).run(), /append-only/);
+  // Rows older than retentionDays may go.
+  log.run(INVOICE, "ancient", "-1826 days");
+  assert.equal(db.prepare(`DELETE FROM sys_audit_log WHERE action = 'ancient'`).run().changes, 1);
+  assert.deepEqual(db.prepare(`SELECT id, action FROM sys_audit_log`).all().map((r) => ({ ...r })), [{ id: 1, action: "deleted" }]);
+  db.close();
+});
+
+// ---------------------------------------------------------------------------
+// Decimals, names and uniqueness
+// ---------------------------------------------------------------------------
+
+/** The base application with one more entity, called Item. */
+const withItem = (item: Partial<Omit<EntityDef, "kind">>): AppSpec =>
+  withApp({ entities: { ...base.entities, Item: { kind: "entity", label: "Item", fields: {}, ...item } } });
+
+const errorsOf = (spec: AppSpec): string[] =>
+  sqlFor(spec).diagnostics.filter((d) => d.severity === "error").map((d) => `${d.code} ${d.path}`);
+
+test("decimals too wide for a floating-point column are still compared as numbers", () => {
+  const wide = { precision: 18, scale: 2 } as const;
+  const spec = withItem({
+    primaryKey: { kind: "autoincrement" },
+    fields: {
+      p: f.decimal({ ...wide, min: "5.00", max: "100000.00", default: "7" }),
+      lo: f.decimal(wide),
+      hi: f.decimal(wide),
+    },
+    invariants: [
+      { code: "ORDERED", rule: e.or(e.isNull(e.field("lo")), e.isNull(e.field("hi")), e.lte(e.field<number>("lo"), e.field<number>("hi"))), message: "x" },
+      { code: "SPREAD", rule: e.lte(e.sub(e.coalesce(e.field<number>("hi"), e.lit("0.00") as never), e.coalesce(e.field<number>("lo"), e.lit("0.00") as never)), e.lit(50)), message: "x" },
+    ],
+  });
+  const { sql, diagnostics } = sqlFor(spec);
+  assert.deepEqual(diagnostics.map((d) => [d.severity, d.code, d.path]), ["p", "lo", "hi"].map((name) => ["info", "SQL_DECIMAL_APPROXIMATE", `entities.Item.fields.${name}`]));
+  assert.match(sql, /"p" TEXT NOT NULL DEFAULT '7\.00'/, "written with all its decimals, so that equal values are equal text");
+  assert.match(sql, /"lo" IS NULL/);
+
+  const db = new DatabaseSync(":memory:");
+  db.exec(sql);
+  const p = db.prepare(`INSERT INTO items (p) VALUES (?)`);
+  for (const value of ["5.00", "6.00", "10.00", "25.00", "99999.00", "100000.00"]) p.run(value);
+  assert.throws(() => p.run("4.99"), /ck_items_p_min/);
+  assert.throws(() => p.run("100000.01"), /ck_items_p_max/);
+  const pair = db.prepare(`INSERT INTO items (lo, hi) VALUES (?, ?)`);
+  pair.run("9.00", "10.00");
+  pair.run(null, "50.00");
+  assert.throws(() => pair.run("10.00", "9.00"), /ck_items_ordered/);
+  assert.throws(() => pair.run("9.00", "100.00"), /ck_items_spread/);
+  assert.throws(() => pair.run(null, "50.01"), /ck_items_spread/);
+  db.close();
+
+  assert.match(sqlFor(withItem({ fields: { p: f.decimal({ precision: 15, scale: 2, min: "5.00" }) } })).sql, /CHECK \("p" >= '5\.00'\)/, "narrower ones need no help");
+});
+
+test("field names that end up as the same column, or as none, are refused", () => {
+  const text = f.string({ maxLength: 10 });
+  const cases: Record<string, FieldMap> = {
+    foo_bar: { fooBar: text, foo_bar: text },
+    amountMinor: { amount: f.money(), amountMinor: f.int() },
+    name: { Name: text, name: text },
+    CreatedAt: { CreatedAt: text },
+    "\u00f8": { "\u00f8": text },
+    rowid: { rowid: text },
+  };
+  for (const [field, fields] of Object.entries(cases)) {
+    const spec = withItem({ fields, traits: ["timestamps"] });
+    // Called directly: the validator has a word to say about some of these names before it comes to this.
+    const { diagnostics } = buildRelationalSchema({ ...compile(base), spec: { ...compile(base).spec, entities: spec.entities }, resolved: { ...compile(base).resolved, entities: resolveEntities(spec) } });
+    const [found, ...more] = diagnostics.filter((d) => d.severity === "error");
+    assert.equal(more.length, 0, field);
+    assert.match(found?.code ?? "", /^SQL_(COLUMN_NAME_COLLISION|RESERVED_NAME)$/, field);
+    assert.match(found?.path ?? "", /^entities\.Item\.fields\./, field);
+  }
+});
+
+test("tables and indexes that SQLite would refuse by name are refused first", () => {
+  const Sqlite = { kind: "entity", label: "x", fields: { name: f.string({ maxLength: 10 }) } } as const;
+  assert.deepEqual(errorsOf(withApp({ entities: { ...base.entities, SqliteThing: Sqlite } })), ["SQL_RESERVED_NAME entities.SqliteThing"]);
+
+  const fields = { name: f.string({ maxLength: 10 }), rank: f.string({ maxLength: 10 }) };
+  assert.deepEqual(errorsOf(withItem({ fields, indexes: [{ name: "IX", fields: ["name"] }, { name: "ix", fields: ["rank"] }] })), ["SQL_OBJECT_NAME_COLLISION entities.Item.indexes[1]"]);
+  assert.deepEqual(errorsOf(withItem({ fields, indexes: [{ name: "find_data", fields: ["name"] }], fullText: [{ name: "find", fields: ["name"] }] })), ["SQL_OBJECT_NAME_COLLISION entities.Item.fullText[0]"]);
+  assert.deepEqual(errorsOf(withItem({ fields, fullText: [{ name: "find", fields: ["rank"] }] })), ["SQL_RESERVED_NAME entities.Item.fullText[0]"]);
+  assert.deepEqual(errorsOf(withItem({ fields, fullText: [{ name: "name", fields: ["name"] }] })), ["SQL_RESERVED_NAME entities.Item.fullText[0]"]);
+  assert.deepEqual(errorsOf(withItem({ fields, indexes: [{ name: "ix", fields: ["rank"] }], fullText: [{ name: "find", fields: ["name"] }] })), []);
+});
+
+test("uniqueness the database cannot keep is refused, not left out", () => {
+  const fields = { price: f.money({ unique: true }), tags: f.list(f.string({ maxLength: 10 }).type, { unique: true }), extra: f.json({ unique: true }), code: f.string({ maxLength: 10, unique: true }) };
+  assert.deepEqual(errorsOf(withItem({ fields })), ["price", "tags", "extra"].map((name) => `UNIQUE_NOT_SUPPORTED entities.Item.fields.${name}`));
+  assert.deepEqual(errorsOf(withItem({ fields: { price: f.money(), code: fields.code }, indexes: [{ fields: ["code", "price"], unique: true }] })), ["UNIQUE_NOT_SUPPORTED entities.Item.indexes[0]"]);
+});
+
+test("a one-to-one relation asks for a unique foreign key", () => {
+  const spec = (unique: boolean, more: Partial<EntityDef> = {}): AppSpec =>
+    withApp({
+      entities: {
+        ...base.entities,
+        Project: { ...Project, relations: { ...Project.relations, item: { kind: "hasOne", target: "Item", foreignKey: "projectId" } } },
+        Item: { kind: "entity", label: "Item", fields: { projectId: f.ref("Project", { required: true, unique }) }, ...more },
+      },
+    });
+  assert.deepEqual(sqlFor(spec(false)).diagnostics.map((d) => [d.severity, d.code, d.path]), [["warning", "HAS_ONE_NOT_UNIQUE", "entities.Project.relations.item"]]);
+  assert.deepEqual(sqlFor(spec(true)).diagnostics, []);
+  assert.deepEqual(sqlFor(spec(false, { indexes: [{ fields: ["projectId"], unique: true }] })).diagnostics, []);
+});
+
+test("onDelete on a relation decides the foreign key, from either side", () => {
+  const spec = (relations: EntityDef["relations"], projectRelations: EntityDef["relations"] = {}, field = f.ref("Project", { required: true })): AppSpec =>
+    withApp({
+      entities: {
+        ...base.entities,
+        Project: { ...Project, relations: { ...Project.relations, ...projectRelations } },
+        Item: { kind: "entity", label: "Item", fields: { projectId: field }, relations: relations ?? {} },
+      },
+    });
+  const belongsTo = (onDelete: "cascade" | "restrict" | "setNull") => ({ project: { kind: "belongsTo", target: "Project", foreignKey: "projectId", onDelete } }) as const;
+  const items = { items: { kind: "hasMany", target: "Item", foreignKey: "projectId", onDelete: "cascade" } } as const;
+  const cascades = /CONSTRAINT "fk_items_project_id" .* ON DELETE CASCADE/;
+  assert.match(sqlFor(spec(belongsTo("cascade"))).sql, cascades);
+  assert.match(sqlFor(spec({}, items)).sql, cascades);
+  assert.match(sqlFor(spec(belongsTo("cascade"), items, f.ref("Project", { required: true, onDelete: "cascade" }))).sql, cascades);
+
+  expectDiagnostic(spec(belongsTo("restrict"), items), "RELATION_ON_DELETE_CONFLICT", "entities.Item.relations.project.onDelete");
+  expectDiagnostic(spec(belongsTo("cascade"), {}, f.ref("Project", { required: true, onDelete: "restrict" })), "RELATION_ON_DELETE_CONFLICT", "entities.Item.relations.project.onDelete");
+  expectDiagnostic(spec(belongsTo("setNull")), "SET_NULL_ON_REQUIRED_REF", "entities.Item.relations.project.onDelete");
+});
+
+test("a line break in a name cannot end a comment and start a statement", () => {
+  const { sql } = sqlFor(withApp({ app: { ...base.app, name: "Line1\nDROP TABLE x;" } }));
+  assert.match(sql, /^-- Schema for Line1 DROP TABLE x; \(/);
+});
+
+test("what the engine leaves out points at the specification", () => {
+  const spec = withItem({ fields: { sku: f.string({ maxLength: 10, pattern: "^a" }) } });
+  assert.deepEqual(sqlFor(spec).diagnostics.map((d) => [d.code, d.path]), [["SQL_CONSTRAINT_SKIPPED", "entities.Item.fields.sku"]]);
+});
+
+// ---------------------------------------------------------------------------
+// Calculations, and keys people choose
+// ---------------------------------------------------------------------------
+
+const calculated = (fields: FieldMap, rule: EntityDef["invariants"]): AppSpec => withApp({ entities: { Project, Task: taskWith({ fields: { ...taskFields, ...fields }, ...(rule !== undefined ? { invariants: rule } : {}) }) } });
+
+test("a sum of decimals is compared as what it is written as", () => {
+  const amount = f.decimal({ precision: 10, scale: 2 });
+  const [net, vat, total] = [e.field<number>("net"), e.field<number>("vat"), e.field<number>("total")];
+  const spec = calculated({ net: amount, vat: amount, total: amount, rate: f.decimal({ precision: 5, scale: 3 }), pieces: f.int() }, [
+    { code: "SUM", rule: e.eq(total, e.add(net, vat)), message: "x" },
+    { code: "PRODUCT", rule: e.lte(e.mul(net, e.field<number>("rate")), e.lit(1000)), message: "x" },
+    { code: "WHOLE", rule: e.gte(e.add(e.field<number>("pieces"), e.lit(1)), e.lit(0)), message: "x" },
+  ]);
+  const { sql } = sqlFor(spec);
+  assert.match(sql, /CHECK \(ROUND\("total", 2\) = ROUND\("net" \+ "vat", 2\)\)/);
+  assert.match(sql, /CHECK \(ROUND\("net" \* "rate", 5\) <= ROUND\(1000, 5\)\)/, "a product has the decimals of both");
+  assert.match(sql, /CHECK \(\("pieces" \+ 1\) >= 0\)/, "whole numbers are exact as they are");
+
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(sql);
+    db.exec(`PRAGMA foreign_keys = OFF`);
+    const insert = db.prepare(`INSERT INTO "tasks" ("id", "title", "project_id", "net", "vat", "total") VALUES (?, 'x', 'p', ?, ?, ?)`);
+    const text = (cents: number): string => (cents / 100).toFixed(2);
+    for (let n = 1; n <= 60; n++) for (let v = 1; v <= 60; v++) insert.run(`${n}-${v}`, text(n * 7), text(v), text(n * 7 + v));
+    assert.throws(() => insert.run("wrong", "0.10", "0.20", "0.31"), /ck_tasks_sum/);
+  } finally {
+    db.close();
+  }
+});
+
+test("a division keeps its fraction, whatever the numbers are stored as", () => {
+  const decimal = f.decimal({ precision: 10, scale: 2 });
+  const half = (used: string, cap: string) => e.gte(e.div(e.field<number>(used), e.field<number>(cap)), e.lit(0.5));
+  const spec = calculated({ used: f.int(), cap: f.int(), spent: decimal, budget: decimal }, [
+    { code: "USED", rule: half("used", "cap"), message: "x" },
+    { code: "SPENT", rule: half("spent", "budget"), message: "x" },
+  ]);
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(sqlFor(spec).sql);
+    db.exec(`PRAGMA foreign_keys = OFF`);
+    const insert = db.prepare(`INSERT INTO "tasks" ("id", "title", "project_id", "used", "cap", "spent", "budget") VALUES (?, 'x', 'p', ?, ?, ?, ?)`);
+    insert.run("three quarters", 3, 4, "3.00", "4.00");
+    assert.throws(() => insert.run("a quarter", 1, 4, "3.00", "4.00"), /ck_tasks_used/);
+    assert.throws(() => insert.run("a quarter", 3, 4, "1.00", "4.00"), /ck_tasks_spent/);
+  } finally {
+    db.close();
+  }
+});
+
+test("a time of day has one form as a default", () => {
+  const sql = sqlFor(calculated({ at: f.time({ default: "12:30:00" }), exactly: f.time({ default: "12:30:15" }) }, undefined)).sql;
+  assert.match(sql, /"at" TEXT (NOT NULL )?DEFAULT '12:30'[,\n]/);
+  assert.match(sql, /"exactly" TEXT (NOT NULL )?DEFAULT '12:30:15'/);
+});
+
+test("a moment has one form as a default, in UTC", () => {
+  const stored = (value: string): string | undefined => /"at" TEXT (?:NOT NULL )?DEFAULT '([^']*)'/.exec(sqlFor(calculated({ at: f.datetime({ default: value }) }, undefined)).sql)?.[1];
+  for (const written of ["2026-05-01T10:00:30Z", "2026-05-01T12:00:30+02:00", "2026-05-01T10:00:30", "2026-05-01T10:00:30.000Z"]) assert.equal(stored(written), "2026-05-01T10:00:30.000Z", written);
+  assert.equal(stored("2026-05-01T10:00"), "2026-05-01T10:00:00.000Z");
+});
+
+test("a key people choose is their own tenant's", () => {
+  const tenants: Partial<AppSpec> = { security: { ...base.security, tenancy: { mode: "sharedSchema" } } };
+  const Code = (traits: EntityDef["traits"]): EntityDef => ({ kind: "entity", label: "Code", traits: traits ?? [], primaryKey: { kind: "natural", field: "code" }, fullText: [{ name: "codes_fts", fields: ["name"] }], fields: { code: f.string({ required: true, maxLength: 20 }), name: f.string({ maxLength: 50 }), parentCode: f.ref("Code", { onDelete: "setNull" }) } });
+  const Item: EntityDef = {
+    kind: "entity",
+    label: "Item",
+    traits: ["tenantScoped"],
+    fields: { title: f.string({ maxLength: 50 }), clearedCode: f.ref("Code", { onDelete: "setNull" }), keptCode: f.ref("Code", { onDelete: "restrict" }), goneCode: f.ref("Code", { onDelete: "cascade" }) },
+  };
+  const { Task } = base.entities;
+  const spec = withApp({ ...tenants, entities: { Project, Task, Code: Code(["tenantScoped"]), Item } });
+  const { sql } = sqlFor(spec);
+  assert.match(sql, /CONSTRAINT "pk_codes" PRIMARY KEY \("tenant_id", "code"\)/);
+  assert.doesNotMatch(sql, /uq_codes_tenant_id/, "the key does what that index did");
+
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(sql);
+    db.exec(`PRAGMA foreign_keys = ON`);
+    const all = (query: string) => db.prepare(query).all().map((row) => Object.values(row));
+    for (const tenant of ["a", "b"]) {
+      db.exec(`INSERT INTO "codes" ("tenant_id", "code", "name") VALUES ('${tenant}', 'X1', 'first'), ('${tenant}', 'X2', 'second')`);
+      db.exec(`UPDATE "codes" SET "parent_code" = 'X1' WHERE "tenant_id" = '${tenant}' AND "code" = 'X2'`);
+      db.exec(`INSERT INTO "items" ("id", "tenant_id", "title", "cleared_code") VALUES ('1${tenant}', '${tenant}', 'cleared', 'X1')`);
+      db.exec(`INSERT INTO "items" ("id", "tenant_id", "title", "gone_code") VALUES ('2${tenant}', '${tenant}', 'gone', 'X1')`);
+      db.exec(`INSERT INTO "items" ("id", "tenant_id", "title", "kept_code") VALUES ('3${tenant}', '${tenant}', 'kept', 'X2')`);
+    }
+    assert.throws(() => db.exec(`INSERT INTO "codes" ("tenant_id", "code") VALUES ('a', 'X1')`), /UNIQUE constraint failed: codes\.tenant_id, codes\.code/);
+    assert.throws(() => db.exec(`INSERT INTO "items" ("id", "tenant_id", "cleared_code") VALUES ('9', 'c', 'X1')`), /FOREIGN KEY/, "another tenant's key is no key");
+    assert.throws(() => db.exec(`DELETE FROM "codes" WHERE "tenant_id" = 'a' AND "code" = 'X2'`), /FOREIGN KEY/);
+
+    db.exec(`DELETE FROM "codes" WHERE "tenant_id" = 'a' AND "code" = 'X1'`);
+    assert.deepEqual(all(`SELECT "id", "tenant_id", "cleared_code" FROM "items" WHERE "title" <> 'kept' ORDER BY "id"`), [["1a", "a", null], ["1b", "b", "X1"], ["2b", "b", null]]);
+    assert.deepEqual(all(`SELECT "tenant_id", "code", "parent_code" FROM "codes" ORDER BY 1, 2`), [["a", "X2", null], ["b", "X1", null], ["b", "X2", "X1"]]);
+    assert.deepEqual(all(`SELECT "tenant_id" FROM "codes" WHERE rowid IN (SELECT rowid FROM "codes_fts" WHERE "codes_fts" MATCH 'first')`), [["b"]]);
+    assert.deepEqual(all("PRAGMA foreign_key_check"), []);
+  } finally {
+    db.close();
+  }
+
+  // What all tenants share can only point at a key that means one record.
+  const shared = sqlFor(withApp({ ...tenants, entities: { Project, Task, Code: Code(["tenantScoped"]), Item: { ...Item, traits: ["sharedAcrossTenants"] } } })).diagnostics;
+  assert.deepEqual([...new Set(shared.filter((d) => d.severity === "error").map((d) => d.code))], ["SQL_KEY_NOT_SHARED"]);
+  const both = sqlFor(withApp({ ...tenants, entities: { Project, Task, Code: Code(["sharedAcrossTenants"]), Item } }));
+  assert.deepEqual(both.diagnostics.filter((d) => d.severity === "error"), []);
+  assert.match(both.sql, /PRIMARY KEY \("code"\)/);
+});
+
+test("moments and times of day in a rule are compared in the form they are stored in", () => {
+  const { sql, diagnostics } = sqlFor(withItem({
+    primaryKey: { kind: "autoincrement" },
+    fields: { at: f.datetime(), opens: f.time() },
+    invariants: [
+      { code: "NOT_BEFORE", rule: e.gte(e.field<string>("at"), e.lit("2026-05-01T12:00:00+02:00")), message: "x" },
+      { code: "EVEN", rule: e.or(e.eq(e.field<string>("opens"), e.lit("08:00:00")), e.eq(e.field<string>("opens"), e.lit("12:30:15"))), message: "x" },
+    ],
+  }));
+  assert.deepEqual(diagnostics.filter((d) => d.severity !== "info"), []);
+  const db = new DatabaseSync(":memory:");
+  db.exec(sql);
+  const add = db.prepare("INSERT INTO items (at, opens) VALUES (?, ?)");
+  add.run("2026-05-01T10:00:00.000Z", "08:00");
+  add.run("2026-05-01T10:00:00.001Z", "12:30:15");
+  assert.throws(() => add.run("2026-05-01T09:59:59.999Z", "08:00"), /not_before/);
+  assert.throws(() => add.run("2026-05-01T10:00:00.000Z", "08:01"), /even/);
   db.close();
 });

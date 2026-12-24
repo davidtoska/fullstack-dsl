@@ -36,24 +36,20 @@ func (s *Server) formatDate(iso string) string {
 }
 
 func (s *Server) formatTime(iso string) string {
-	t, err := time.Parse(timeLayout, iso)
+	t, err := time.Parse(time.RFC3339Nano, iso)
 	if err != nil {
-		if t, err = time.Parse(time.RFC3339Nano, iso); err != nil {
-			return iso
-		}
+		return iso
 	}
+	t = t.In(s.cfg.Timezone)
 	if s.continental() {
-		return t.Local().Format("02.01.2006 15:04")
+		return t.Format("02.01.2006 15:04")
 	}
-	return t.Local().Format("2 Jan 2006 15:04")
+	return t.Format("2 Jan 2006 15:04")
 }
 
 func (s *Server) formatMoney(m Money) string {
-	negative := m.Minor < 0
-	if negative {
-		m.Minor = -m.Minor
-	}
-	whole := strconv.FormatInt(m.Minor/100, 10)
+	amount, negative := strings.CutPrefix(amountText(m.Minor), "-")
+	whole, fraction, _ := strings.Cut(amount, ".")
 	group, decimal := ",", "."
 	if s.continental() {
 		group, decimal = "\u00a0", ","
@@ -65,11 +61,20 @@ func (s *Server) formatMoney(m Money) string {
 		}
 		b.WriteRune(digit)
 	}
-	text := fmt.Sprintf("%s%s%02d\u00a0%s", b.String(), decimal, m.Minor%100, m.Currency)
+	text := b.String() + decimal + fraction + "\u00a0" + m.Currency
 	if negative {
 		return "\u2212" + text
 	}
 	return text
+}
+
+// withUnit says what a number counts: "30 minutes", and "1 minute".
+func (s *Server) withUnit(number, unit string) string {
+	key := "unit." + unit
+	if number == "1" || number == "-1" {
+		key += ".one"
+	}
+	return number + "\u00a0" + s.m.msg(key)
 }
 
 // display formats one field. References are resolved through labels, keyed by
@@ -105,12 +110,9 @@ func (s *Server) display(f *Field, v any, labels map[string]map[string]string) V
 			return Value{Text: label}
 		}
 		return Value{Text: id}
-	case "decimal":
-		if n, ok := v.(float64); ok {
-			return Value{Text: strconv.FormatFloat(n, 'f', f.Scale, 64)}
-		}
-		if n, ok := v.(int64); ok {
-			return Value{Text: strconv.FormatFloat(float64(n), 'f', f.Scale, 64)}
+	case "int":
+		if f.Unit != "" {
+			return Value{Text: s.withUnit(fmt.Sprint(v), f.Unit)}
 		}
 	case "float":
 		if n, ok := v.(float64); ok {

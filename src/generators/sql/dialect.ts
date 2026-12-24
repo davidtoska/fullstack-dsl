@@ -1,5 +1,7 @@
 import { info, type Diagnostic } from "../../core/diagnostics.ts";
 import type { Expr } from "../../core/expr.ts";
+import { comparedAs, divide, type FieldPlaces } from "./decimals.ts";
+import { withStoredMoments } from "./schema.ts";
 import type { Column, ColumnDefault, ColumnType, ForeignKey, FullTextIndex, RelationalSchema, Table } from "./schema.ts";
 
 /**
@@ -21,6 +23,8 @@ interface Dialect {
   readonly id: SqlDialectId;
   readonly title: string;
   columnType(type: ColumnType): string;
+  /** Whether a column of this type has to be read as a number before it is compared: it is stored as text, where "9.00" comes after "10.00". */
+  numberAsText(type: ColumnType): boolean;
   defaultClause(value: ColumnDefault, type: ColumnType): string;
   /** Declares an auto-incrementing key on the column itself, replacing the table-level primary key. */
   identityClause: string;
@@ -71,7 +75,7 @@ const SQLITE: Dialect = {
         return "REAL";
       case "decimal":
         // NUMERIC affinity is exact only within double precision; wider decimals are kept as text.
-        return type.precision <= 15 ? "NUMERIC" : "TEXT";
+        return this.numberAsText(type) ? "TEXT" : "NUMERIC";
       case "bytes":
         return "BLOB";
       case "uuid":
@@ -84,6 +88,7 @@ const SQLITE: Dialect = {
         return "TEXT";
     }
   },
+  numberAsText: (type) => type.kind === "decimal" && type.precision > 15,
   defaultClause(value) {
     switch (value.kind) {
       case "now":
@@ -133,8 +138,17 @@ const SQLITE: Dialect = {
     ];
   },
   appendOnlyGuard(table) {
+    const name = quote(table.name);
+    const refuse = `BEGIN\n  SELECT RAISE(ABORT, ${stringLiteral(`${table.name} is append-only`)});\nEND;`;
+    const { retention, primaryKey } = table;
+    const kept =
+      retention !== undefined ? ` WHEN old.${quote(retention.column)} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${retention.days} days')` : "";
+    // REPLACE removes the old row without firing delete triggers, so an insert over an existing key is refused by itself.
+    const sameKey = primaryKey.map((column) => `${quote(column)} = new.${quote(column)}`).join(" AND ");
     return [
-      `CREATE TRIGGER ${quote(`${table.name}_append_only`)} BEFORE UPDATE ON ${quote(table.name)} BEGIN\n  SELECT RAISE(ABORT, ${stringLiteral(`${table.name} is append-only`)});\nEND;`,
+      `CREATE TRIGGER ${quote(`${table.name}_append_only`)} BEFORE UPDATE ON ${name} ${refuse}`,
+      `CREATE TRIGGER ${quote(`${table.name}_no_delete`)} BEFORE DELETE ON ${name}${kept} ${refuse}`,
+      `CREATE TRIGGER ${quote(`${table.name}_no_replace`)} BEFORE INSERT ON ${name} WHEN EXISTS (SELECT 1 FROM ${name} WHERE ${sameKey}) ${refuse}`,
     ];
   },
 };
@@ -147,7 +161,44 @@ const DIALECTS: Readonly<Record<SqlDialectId, Dialect>> = { sqlite: SQLITE };
 
 const SELF_DELIMITED_UNARY = new Set(["length", "lower", "upper", "trim", "abs"]);
 
-function renderPredicate(expr: Expr<unknown>, dialect: Dialect): string {
+const COMPARISONS = new Set(["eq", "neq", "lt", "lte", "gt", "gte"]);
+const NUMERIC_KINDS: readonly ColumnType["kind"][] = ["int", "bigint", "decimal", "float"];
+const DECIMAL_LITERAL = /^-?\d+(\.\d+)?$/;
+
+function renderPredicate(expr: Expr<unknown>, table: Table, dialect: Dialect): string {
+  const columnOf = (x: Expr<unknown>): Column | undefined => (x.kind === "field" ? table.columns.find((c) => c.name === x.path[0]) : undefined);
+
+  /**
+   * Whether the engine sees a number without a type to convert the other side
+   * to. A plain numeric column converts a decimal written as text by itself;
+   * the result of a calculation does not, and any text is greater than any number.
+   */
+  const isBareNumber = (x: Expr<unknown>): boolean => {
+    switch (x.kind) {
+      case "field":
+        return dialect.numberAsText(columnOf(x)?.type ?? { kind: "text" });
+      case "unary":
+        return x.op === "neg" || x.op === "abs";
+      case "binary":
+        return ["add", "sub", "mul", "div", "mod"].includes(x.op);
+      case "if":
+        return [x.then, x.else].some(isNumber);
+      case "coalesce":
+        return x.values.some(isNumber);
+      default:
+        return false;
+    }
+  };
+  const isNumber = (x: Expr<unknown>): boolean => isBareNumber(x) || NUMERIC_KINDS.includes(columnOf(x)?.type.kind ?? "text");
+  /** Values that meet a bare number: decimals written as text become numbers too. */
+  const alike = (values: readonly Expr<unknown>[], numbers: boolean): Expr<unknown>[] =>
+    values.map((x) => (numbers && x.kind === "literal" && typeof x.value === "string" && DECIMAL_LITERAL.test(x.value) ? { ...x, value: Number(x.value) } : x));
+
+  const places: FieldPlaces = (x) => {
+    const type = columnOf(x)?.type;
+    return type?.kind === "decimal" ? type.scale : type?.kind === "int" || type?.kind === "bigint" ? 0 : undefined;
+  };
+
   /** Renders an operand, parenthesized unless it already reads as a single term. */
   const term = (x: Expr<unknown>): string => {
     const sql = render(x);
@@ -160,12 +211,18 @@ function renderPredicate(expr: Expr<unknown>, dialect: Dialect): string {
     return atomic ? sql : `(${sql})`;
   };
 
-  const render = (x: Expr<unknown>): string => {
+  /** Whether there is a value does not depend on how it is read. */
+  const stored = (x: Expr<unknown>): string => (x.kind === "field" ? quote(x.path[0] ?? "") : term(x));
+
+  const render = (given: Expr<unknown>): string => {
+    const x = withStoredMoments(given, (field) => columnOf(field)?.type.kind);
     switch (x.kind) {
       case "literal":
         return literal(x.value);
-      case "field":
-        return quote(x.path[0] ?? "");
+      case "field": {
+        const name = quote(x.path[0] ?? "");
+        return isBareNumber(x) ? `CAST(${name} AS REAL)` : name;
+      }
       case "unary":
         switch (x.op) {
           case "not":
@@ -173,9 +230,9 @@ function renderPredicate(expr: Expr<unknown>, dialect: Dialect): string {
           case "neg":
             return `-${term(x.operand)}`;
           case "isNull":
-            return `${term(x.operand)} IS NULL`;
+            return `${stored(x.operand)} IS NULL`;
           case "isNotNull":
-            return `${term(x.operand)} IS NOT NULL`;
+            return `${stored(x.operand)} IS NOT NULL`;
           case "length":
             return `${dialect.fn.length}(${render(x.operand)})`;
           case "trim":
@@ -195,15 +252,19 @@ function renderPredicate(expr: Expr<unknown>, dialect: Dialect): string {
             throw new Unsupported("membership in a list that is not a literal");
           }
           const items = x.right.value as readonly unknown[];
-          return items.length === 0 ? "FALSE" : `${term(x.left)} IN (${items.map(literal).join(", ")})`;
+          const list = alike(items.map((value) => ({ kind: "literal", value })), isBareNumber(x.left));
+          if (items.length === 0) return "FALSE";
+          const round = comparedAs([x.left, ...list], places);
+          return `${round === undefined ? term(x.left) : round(x.left, render(x.left))} IN (${list.map(render).join(", ")})`;
         }
         const isNullLiteral = (side: Expr<unknown>): boolean => side.kind === "literal" && side.value === null;
         if ((x.op === "eq" || x.op === "neq") && (isNullLiteral(x.left) || isNullLiteral(x.right))) {
           const other = isNullLiteral(x.left) ? x.right : x.left;
-          return `${term(other)} IS ${x.op === "eq" ? "" : "NOT "}NULL`;
+          return `${stored(other)} IS ${x.op === "eq" ? "" : "NOT "}NULL`;
         }
-        const left = term(x.left);
-        const right = term(x.right);
+        const sides = alike([x.left, x.right], isBareNumber(x.left) || isBareNumber(x.right));
+        const round = COMPARISONS.has(x.op) ? comparedAs(sides, places) : undefined;
+        const [left = "", right = ""] = sides.map(round === undefined ? term : (side) => round(side, render(side)));
         switch (x.op) {
           case "eq":
             return `${left} = ${right}`;
@@ -224,7 +285,7 @@ function renderPredicate(expr: Expr<unknown>, dialect: Dialect): string {
           case "mul":
             return `${left} * ${right}`;
           case "div":
-            return `${left} / ${right}`;
+            return divide(x, places, (side) => (side === x.left ? left : right));
           case "mod":
             return `${left} % ${right}`;
           case "contains":
@@ -242,9 +303,9 @@ function renderPredicate(expr: Expr<unknown>, dialect: Dialect): string {
         if (x.operands.length === 0) return x.op === "and" ? "TRUE" : "FALSE";
         return x.operands.map(term).join(x.op === "and" ? " AND " : " OR ");
       case "if":
-        return `CASE WHEN ${render(x.condition)} THEN ${render(x.then)} ELSE ${render(x.else)} END`;
+        return `CASE WHEN ${render(x.condition)} ${alike([x.then, x.else], isBareNumber(x)).map((branch, i) => `${i === 0 ? "THEN" : "ELSE"} ${render(branch)}`).join(" ")} END`;
       case "coalesce":
-        return `COALESCE(${x.values.map(render).join(", ")})`;
+        return `COALESCE(${alike(x.values, isBareNumber(x)).map(render).join(", ")})`;
       case "param":
       case "context":
       case "aggregate":
@@ -275,21 +336,29 @@ export interface RenderedDdl {
   readonly diagnostics: readonly Diagnostic[];
 }
 
-export function renderDdl(schema: RelationalSchema, dialectId: SqlDialectId = "sqlite", header: readonly string[] = []): RenderedDdl {
+/** `origins` (from `buildRelationalSchema`) lets a diagnostic point at the specification instead of at a table. */
+export function renderDdl(
+  schema: RelationalSchema,
+  dialectId: SqlDialectId = "sqlite",
+  header: readonly string[] = [],
+  origins: ReadonlyMap<string, string> = new Map(),
+): RenderedDdl {
   const dialect = DIALECTS[dialectId];
   const diagnostics: Diagnostic[] = [];
+  /** Names and texts come from the specification. A line break in one would end the comment and start a statement. */
+  const comment = (text: string): string => `-- ${text.replace(/[\r\n]+/g, " ")}`;
 
   /** Renders a predicate, or reports why this engine has to leave it to the application. */
-  const predicate = (expr: Expr<unknown>, what: string, table: Table): string | undefined => {
+  const predicate = (expr: Expr<unknown>, what: string, name: string, table: Table): string | undefined => {
     try {
-      return renderPredicate(expr, dialect);
+      return renderPredicate(expr, table, dialect);
     } catch (cause) {
       if (!(cause instanceof Unsupported)) throw cause;
       diagnostics.push(
         info(
           "SQL_CONSTRAINT_SKIPPED",
-          `database.${table.name}`,
-          `${what} on "${table.name}" is omitted for ${dialect.title}: it needs ${cause.message}.`,
+          origins.get(`${table.name}.${name}`) ?? `database.${table.name}`,
+          `${what} "${name}" on "${table.name}" is omitted for ${dialect.title}: it needs ${cause.message}.`,
         ),
       );
       return undefined;
@@ -297,12 +366,29 @@ export function renderDdl(schema: RelationalSchema, dialectId: SqlDialectId = "s
   };
 
   const foreignKeyClause = (fk: ForeignKey): string =>
-    `CONSTRAINT ${quote(fk.name)} FOREIGN KEY (${quoteAll(fk.columns)}) REFERENCES ${quote(fk.refTable)} (${quoteAll(fk.refColumns)}) ON DELETE ${ON_DELETE[fk.onDelete]}`;
+    `CONSTRAINT ${quote(fk.name)} FOREIGN KEY (${quoteAll(fk.columns)}) REFERENCES ${quote(fk.refTable)} (${quoteAll(fk.refColumns)}) ON DELETE ${ON_DELETE[fk.cleared === undefined ? fk.onDelete : "noAction"]}`;
+
+  /** SQLite's own SET NULL clears every column of the key. A trigger clears the one that is the reference, before the key is checked at the end of the statement. */
+  const clearing = (table: Table, fk: ForeignKey): string[] => {
+    if (fk.cleared === undefined) return [];
+    // The parent's column first: its rules for letter case decide, as they do in the key.
+    const same = fk.columns.map((column, i) => `old.${quote(fk.refColumns[i] ?? "")} = ${quote(column)}`).join(" AND ");
+    return [`CREATE TRIGGER ${quote(`${fk.name}_clear`)} AFTER DELETE ON ${quote(fk.refTable)} BEGIN\n  UPDATE ${quote(table.name)} SET ${quote(fk.cleared)} = NULL WHERE ${same};\nEND;`];
+  };
 
   const createTable = (table: Table): string => {
     const inlineIdentity = table.columns.some((c) => c.identity === true);
     const lines: string[] = [];
     for (const column of table.columns) {
+      if (dialect.numberAsText(column.type)) {
+        diagnostics.push(
+          info(
+            "SQL_DECIMAL_APPROXIMATE",
+            table.entity !== undefined && column.field !== undefined ? `entities.${table.entity}.fields.${column.field}` : `database.${table.name}`,
+            `Decimals with more than 15 digits are stored exactly, but ${dialect.title} compares them as floating-point numbers: limits, rules and sorting on "${table.name}.${column.name}" are exact to about 15 digits only.`,
+          ),
+        );
+      }
       const parts = [quote(column.name), dialect.columnType(column.type)];
       // On the column, so that every index, comparison and ordering of it follows.
       if (column.caseInsensitive === true) parts.push("COLLATE NOCASE");
@@ -318,7 +404,7 @@ export function renderDdl(schema: RelationalSchema, dialectId: SqlDialectId = "s
       lines.push(`CONSTRAINT ${quote(`pk_${table.name}`)} PRIMARY KEY (${quoteAll(table.primaryKey)})`);
     }
     for (const check of table.checks) {
-      const sql = predicate(check.expr, `Constraint "${check.name}"`, table);
+      const sql = predicate(check.expr, "Constraint", check.name, table);
       if (sql !== undefined) lines.push(`CONSTRAINT ${quote(check.name)} CHECK (${sql})`);
     }
     for (const column of table.columns) {
@@ -328,8 +414,8 @@ export function renderDdl(schema: RelationalSchema, dialectId: SqlDialectId = "s
     }
     // Declared with the table: SQLite cannot add a foreign key afterwards.
     lines.push(...table.foreignKeys.map(foreignKeyClause));
-    const comment = table.entity !== undefined ? `-- Entity: ${table.entity}` : `-- ${table.purpose ?? "System table"}`;
-    return `${comment}\nCREATE TABLE ${quote(table.name)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n);`;
+    const heading = comment(table.entity !== undefined ? `Entity: ${table.entity}` : (table.purpose ?? "System table"));
+    return `${heading}\nCREATE TABLE ${quote(table.name)} (\n${lines.map((l) => `  ${l}`).join(",\n")}\n);`;
   };
 
   const statements: string[] = [];
@@ -350,7 +436,7 @@ export function renderDdl(schema: RelationalSchema, dialectId: SqlDialectId = "s
     for (const index of table.indexes) {
       let where = "";
       if (index.where !== undefined) {
-        const sql = predicate(index.where, `Index "${index.name}"`, table);
+        const sql = predicate(index.where, "Index", index.name, table);
         if (sql === undefined) continue;
         where = ` WHERE ${sql}`;
       }
@@ -367,10 +453,15 @@ export function renderDdl(schema: RelationalSchema, dialectId: SqlDialectId = "s
   );
 
   section(
+    "References that are cleared",
+    schema.tables.flatMap((table) => table.foreignKeys.flatMap((fk) => clearing(table, fk))),
+  );
+
+  section(
     "Guards",
     schema.tables.filter((t) => t.appendOnly === true).flatMap((t) => dialect.appendOnlyGuard(t)),
   );
 
-  const preamble = header.map((line) => `-- ${line}`).join("\n");
+  const preamble = header.map(comment).join("\n");
   return { sql: `${preamble}${preamble ? "\n\n" : ""}${statements.join("\n\n")}\n`, diagnostics };
 }

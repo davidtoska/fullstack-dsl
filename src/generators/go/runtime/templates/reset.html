@@ -1,0 +1,24 @@
+{{define "content"}}
+<header class="page-head">
+  <div>
+    <h1>{{t "password.reset"}}</h1>
+    <p class="muted">{{.Name}} · {{.Email}}</p>
+  </div>
+</header>
+
+<section class="panel">
+  {{if .Password}}
+  <p>{{t "password.temporary" .Name}}</p>
+  <p class="secret">{{.Password}}</p>
+  <div class="buttons"><a class="btn" href="{{.Base}}/settings/members">{{t "members.title"}}</a></div>
+  {{else}}
+  <p>{{t "password.resetLead" .Name}}</p>
+  <form method="post" action="{{.Path}}">
+    <div class="buttons">
+      <button class="btn primary">{{t "password.reset"}}</button>
+      <a class="btn" href="{{.Base}}/settings/members">{{t "form.cancel"}}</a>
+    </div>
+  </form>
+  {{end}}
+</section>
+{{end}}

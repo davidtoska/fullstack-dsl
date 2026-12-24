@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push makes the run of the one before it pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  test:
+    name: test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run test:fast
+      - run: npm run example
+
+  # Builds and starts generated applications, which takes most of the time, so the files are divided.
+  go:
+    name: go (${{ matrix.os }}, Node ${{ matrix.node }}, ${{ matrix.shard }}/4)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: src/generators/go/runtime/go.mod
+          cache-dependency-path: src/generators/go/runtime/go.sum
+      # Without Go these tests are skipped; here that has to be a failure.
+      - run: go version
+      - run: npm ci
+      - run: npm run test:go -- --test-shard=${{ matrix.shard }}/4
+
+  # What a user gets: the packed library, installed where there is nothing else.
+  package:
+    name: package (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # Runs the build first (prepack).
+      - run: npm pack
+      - name: Install in an empty folder and generate
+        run: |
+          mkdir ../consumer
+          cp fullstack-dsl-*.tgz ../consumer
+          cd ../consumer
+          npm init --yes > /dev/null
+          npm install ./fullstack-dsl-*.tgz
+          npx fullstack-dsl init app
+          cd app
+          npm install
+          npm run check
+          npm run generate
+          test -f generated/app/main.go

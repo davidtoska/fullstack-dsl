@@ -19,11 +19,11 @@ import {
   type Expr,
   type RowPolicyDef,
   type SecurityConfig,
-} from "../src/index.ts";
+} from "../src/toolkit.ts";
 import { buildOpenApiDocument } from "../src/generators/openapi/index.ts";
 import { sqliteGenerator } from "../src/generators/sql/index.ts";
 import { invoicingApp } from "../src/examples/invoicing/app.ts";
-import { compile, diagnose, expectClean, expectDiagnostic } from "./helpers.ts";
+import { base, compile, diagnose, expectClean, expectDiagnostic, withApp } from "./helpers.ts";
 
 /**
  * A support desk shared by many tenants, with four roles that see different
@@ -268,7 +268,7 @@ test("the resolved model answers which role may perform which action, and how wi
     "report.view": "all",
   });
   assert.equal(roleOf("admin").isAdmin, true);
-  assert.deepEqual(Object.keys(roleOf("viewer").grants), ["customer.read", "country.read"]);
+  assert.deepEqual(Object.keys(roleOf("viewer").grants), ["country.read", "customer.read"]);
 
   const matrix = Object.fromEntries(
     ["tickets.list", "tickets.create", "tickets.transition.close", "customers.list", "customers.delete", "countries.update", "report", "myStats", "teamLoad"].map(
@@ -645,6 +645,14 @@ test("a grant must use a scope its permission offers", () => {
   assert.match(unscoped.message, /declares no scopes/);
 
   expectDiagnostic(withRoles({ agent: { label: "Agent", grants: { "ticket.raed": "own" } } }), "UNKNOWN_PERMISSION", "roles.agent");
+
+  // True says "all", so it is refused where "all" is, and fine where that is offered.
+  const permissions = { ...security.permissions, "ticket.close": { description: "Close tickets", scopes: ["team"] } } as const;
+  const closing = (grant: true | "team"): AppSpec => withSecurity({ permissions, roles: { ...security.roles, lead: { ...security.roles.lead, grants: { ...security.roles.lead.grants, "ticket.close": grant } } } });
+  const everything = expectDiagnostic(closing(true), "GRANT_SCOPE_NOT_ALLOWED", "security.roles.lead.grants.ticket.close");
+  assert.match(everything.message, /as true, which means "all", but the permission only supports "team"/);
+  expectClean(closing("team"));
+  expectClean(withRoles({ lead: { ...security.roles.lead, grants: { ...security.roles.lead.grants, "ticket.read": true } } }));
 });
 
 test("permissions nobody holds or nothing uses are pointed out", () => {
@@ -728,6 +736,26 @@ test("tenant isolation is declared by trait, and every entity must take a side",
     operations: { ...app.operations, board: op.query({ auth: { kind: "public" }, entity: "Country", outputDto: "CountryRead", cardinality: "list" }) },
   };
   expectClean(publicCountries);
+});
+
+test("rows all tenants share are pointed out when any stranger can become an administrator", () => {
+  const signup = (allowSelfServiceSignup: boolean, countries: "written" | "read" = "written"): AppSpec => {
+    const spec = withSecurity({ tenancy: { ...security.tenancy, allowSelfServiceSignup } });
+    const read = op.resource({ entity: "Country", readPermission: "country.read", writePermission: "country.manage", listDto: "CountryRead", detailDto: "CountryRead", enableCreate: false, enableUpdate: false });
+    return countries === "written" ? spec : { ...spec, operations: { ...spec.operations, countries: read } };
+  };
+  const found = expectDiagnostic(signup(true), "SHARED_ENTITY_OPEN_TO_STRANGERS", "entities.Country");
+  assert.equal(found.severity, "warning");
+  for (const fine of [signup(false), signup(true, "read")]) assert.deepEqual(diagnose(fine).filter((d) => d.code === "SHARED_ENTITY_OPEN_TO_STRANGERS"), []);
+});
+
+test("limits and plans for a single tenant are said to do nothing", () => {
+  const { plans, limits } = security.tenancy;
+  const one = (tenancy: object): AppSpec => withApp({ security: { ...base.security, tenancy: { mode: "single", ...tenancy } } });
+  assert.deepEqual(diagnose(one({ plans, limits })).filter((d) => d.code === "PLANS_WITHOUT_TENANTS").map((d) => [d.severity, d.path]), [["warning", "security.tenancy.limits"], ["warning", "security.tenancy.plans"]]);
+  expectClean(one({}));
+  // A name every object has is not a limit that was declared.
+  expectDiagnostic(withSecurity({ tenancy: { mode: "sharedSchema", plans: [{ key: "a", label: "A", limits: { constructor: 1 } }] } }), "UNKNOWN_PLAN_LIMIT");
 });
 
 test("a plan limit says what it counts, and what it counts can be counted per tenant", () => {

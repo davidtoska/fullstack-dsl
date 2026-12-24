@@ -1,0 +1,9 @@
+# Databases and their backups never belong in an image.
+*.db
+*.db-*
+*.bak
+*.exe
+app
+Dockerfile
+.dockerignore
+README.md

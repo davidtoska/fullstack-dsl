@@ -2,6 +2,7 @@
 <section class="notice">
   <p class="status">{{.Status}}</p>
   <h1>{{.Message}}</h1>
+  {{if .Request}}<p class="muted">{{t "error.request"}} <code>{{.Request}}</code></p>{{end}}
   {{if not .Barred}}<p><a class="btn" href="{{.Base}}/">{{t "error.back"}}</a></p>{{end}}
 </section>
 {{end}}

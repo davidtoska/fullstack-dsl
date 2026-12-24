@@ -13,13 +13,14 @@ import {
   type ResolvedAction,
   type ResolvedDto,
 } from "../../compiler/resolve.ts";
+import { momentText, timeText } from "../sql/schema.ts";
 import type { ErrorCategory } from "../../dsl/level-1-spec/api.ts";
 
 /**
  * OpenAPI 3.1 contract generator.
  *
  * Projects the resolved actions and DTO wire shapes of an `AppIR` onto HTTP.
- * The conventions used (documented in the README) are:
+ * The conventions used (documented in docs/architecture.md) are:
  *
  * - Errors are RFC 9457 problem documents carrying a stable `code`.
  * - Paged results are `{ items, nextCursor }` (cursor) or `{ items, page, pageSize, total }` (offset).
@@ -139,7 +140,8 @@ export function buildOpenApiDocument(ir: AppIR, options: OpenApiGeneratorOptions
       case "datetime":
         return { type: "string", format: "date-time" };
       case "time":
-        return { type: "string", format: "time" };
+        // The format "time" of JSON Schema has seconds and an offset. A time of day has no offset, and seconds only when they matter.
+        return { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$" };
       case "duration":
         return defined({ type: "integer", minimum: type.min, maximum: type.max, "x-unit": type.unit });
       case "money":
@@ -163,17 +165,45 @@ export function buildOpenApiDocument(ir: AppIR, options: OpenApiGeneratorOptions
     }
   };
 
+  /**
+   * Limits the server enforces that JSON Schema has no keyword for: it cannot
+   * compare numbers and dates written as strings, and money is one shared
+   * schema. They stand beside the type, as extensions for tools that know them
+   * and in words for everybody else.
+   */
+  const limitsOf = (type: TypeDescriptor): { readonly extensions: Json; readonly text?: string } => {
+    const range = (min: unknown, max: unknown, unit = ""): string[] => [
+      ...(min !== undefined ? [`Minimum ${String(min)}${unit}.`] : []),
+      ...(max !== undefined ? [`Maximum ${String(max)}${unit}.`] : []),
+    ];
+    let extensions: Json = {};
+    let words: string[] = [];
+    if (type.kind === "decimal" || type.kind === "date") {
+      extensions = { "x-minimum": type.min, "x-maximum": type.max };
+      words = range(type.min, type.max);
+    } else if (type.kind === "money") {
+      const min = type.minMinor ?? (type.allowNegative === false ? 0 : undefined);
+      const currencies = type.allowedCurrencies !== undefined && type.allowedCurrencies.length > 0 ? type.allowedCurrencies : undefined;
+      extensions = { "x-minimum": min, "x-maximum": type.maxMinor, "x-currencies": currencies };
+      words = [...range(min, type.maxMinor, " in minor units"), ...(currencies !== undefined ? [`Currency: ${currencies.join(", ")}.`] : [])];
+    }
+    return { extensions: defined(extensions), ...(words.length > 0 ? { text: words.join(" ") } : {}) };
+  };
+
   const nullable = (schema: Json): Json =>
     typeof schema["type"] === "string" ? { ...schema, type: [schema["type"], "null"] } : { anyOf: [schema, { type: "null" }] };
 
   const fieldSchema = (def: FieldDef, isNullable: boolean): Json => {
     const base = typeSchema(def.type);
+    const limits = limitsOf(def.type);
+    const description = [text(def.description), limits.text].filter((part) => part !== undefined && part !== "").join("\n\n");
     return {
       ...(isNullable ? nullable(base) : base),
+      ...limits.extensions,
       ...defined({
         title: text(def.label),
-        description: text(def.description),
-        default: canonical(def.default),
+        description: description !== "" ? description : undefined,
+        default: canonical(typeof def.default !== "string" ? def.default : def.type.kind === "time" ? timeText(def.default) : def.type.kind === "datetime" ? momentText(def.default) : def.default),
         readOnly: def.readOnly === true || def.computed !== undefined ? true : undefined,
         writeOnly: def.writeOnly === true ? true : undefined,
         "x-privacy": def.privacy,
@@ -266,6 +296,7 @@ export function buildOpenApiDocument(ir: AppIR, options: OpenApiGeneratorOptions
         code: { type: "string" },
         detail: { type: "string" },
         instance: { type: "string", format: "uri-reference" },
+        requestId: { type: "string", description: "What the server's log knows this request by; quote it when asking for help." },
         errors: {
           type: "array",
           description: "Field-level failures, when the problem is a validation error.",

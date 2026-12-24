@@ -1,6 +1,6 @@
 import { error, type Diagnostic } from "../core/diagnostics.ts";
 import type { ContextKey, Expr } from "../core/expr.ts";
-import { closestMatch } from "../core/naming.ts";
+import { closestMatch, own } from "../core/naming.ts";
 import type { FieldMap, TypeDescriptor } from "../core/types.ts";
 import type { AppSpec } from "../dsl/level-1-spec/app.ts";
 import { findDtoField, findField, type ResolvedDto, type ResolvedEntity } from "./resolve.ts";
@@ -90,7 +90,7 @@ function step(ctx: ScopeContext, shape: Shape, segment: string): Step {
       if (!entity) return { kind: "opaque" };
       const resolved = findField(entity, segment);
       if (resolved) return { kind: "value", type: resolved.def.type };
-      const relation = ctx.spec.entities[shape.entity]?.relations?.[segment];
+      const relation = own(ctx.spec.entities[shape.entity]?.relations, segment);
       if (relation) {
         return {
           kind: "shape",
@@ -111,7 +111,7 @@ function step(ctx: ScopeContext, shape: Shape, segment: string): Step {
       break;
     }
     case "fields": {
-      const def = shape.fields[segment];
+      const def = own(shape.fields, segment);
       if (def) return { kind: "value", type: def.type };
       break;
     }
@@ -138,7 +138,11 @@ export function resolvePath(ctx: ScopeContext, root: Shape, path: readonly strin
         return {
           ok: false,
           message: `"${segment}" does not exist on ${next.where}.`,
-          ...(suggestion !== undefined ? { hint: `Did you mean "${suggestion}"?` } : {}),
+          ...(suggestion !== undefined
+            ? { hint: `Did you mean "${suggestion}"?` }
+            : segment.includes(".")
+              ? { hint: `Each step is a name of its own: e.field(${segment.split(".").map((part) => `"${part}"`).join(", ")}).` }
+              : {}),
         };
       }
       case "shape":
@@ -307,7 +311,7 @@ function inferExpr(ctx: ScopeContext, expr: Expr<unknown>, scope: ExprScope, pat
       return resolved.type ? valueTypeOf(ctx, resolved.type) : UNKNOWN;
     }
     case "param": {
-      const declared = scope.params?.[expr.name];
+      const declared = own(scope.params, expr.name);
       if (scope.params && !declared) {
         const suggestion = closestMatch(expr.name, Object.keys(scope.params));
         ctx.report(

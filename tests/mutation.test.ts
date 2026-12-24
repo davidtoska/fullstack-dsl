@@ -22,14 +22,6 @@ const PROSE = new Set([
   "onSuccessToast",
 ]);
 
-/** Keys whose value TypeScript limits to a fixed set: a wrong one does not compile. */
-const CLOSED = new Set([
-  "kind", "dslVersion", "version", "severity", "op", "scope", "tone", "mode", "presentation", "direction", "conflictStrategy", "method", "onDelete",
-  "format", "sameSite", "align", "variant", "layout", "size", "density", "strategy", "richFormat", "widget", "icon", "color", "category", "privacy",
-  "backoff", "unit", "resetPeriod", "traits", "httpCategory", "cardinality", "delivery", "style", "keyBy", "scopes", "pinned", "operator",
-  "redactPrivacyLevels", "counts", "per", "span",
-]);
-
 /** Collections whose keys are names chosen by the author, so that paths can be compared across specifications. */
 const NAMED = new Set([
   "entities", "fields", "relations", "enums", "structs", "dtos", "operations", "stateMachines", "hooks", "errors", "permissions", "roles", "grants",
@@ -43,7 +35,6 @@ const NAMED = new Set([
  */
 const UNCHECKED: Readonly<Record<string, string>> = {
   // --- names given here, not referred to
-  "app.id": "names the application",
   "stateMachines.*.transitions[].action": "names the transition",
   "entities.*.invariants[].code": "names the rule for the client",
   "security.tenancy.plans[].key": "names the plan",
@@ -56,6 +47,7 @@ const UNCHECKED: Readonly<Record<string, string>> = {
   "ui.views.*.primaryAction.id": "names the action",
   "ui.views.*.rowActions[].id": "names the action",
   "ui.views.*.headerActions[].id": "names the action",
+  "ui.navigation[].items[].icon": "names a picture of the target's own set",
   // --- addresses and settings of the world outside the specification
   "operations.*.basePath": "an address",
   "operations.*.transport.http.path": "an address",
@@ -71,8 +63,6 @@ const UNCHECKED: Readonly<Record<string, string>> = {
   "entities.*.fields.*.type.pattern": "another valid pattern",
   "hooks.*.output.*.type.acceptMimeTypes[]": "another well-formed media type",
   "operations.*.acceptMimeTypes[]": "another well-formed media type",
-  "security.roles.*.grants.*": "a scope: limited by TypeScript",
-  "security.rowPolicies[].operations[]": "limited by TypeScript",
 };
 
 type Path = readonly (string | number)[];
@@ -94,9 +84,6 @@ function pattern(path: Path): string {
   return out.join(".").replaceAll(".[]", "[]");
 }
 
-/** The nearest named key: an item of a list answers to the key that holds the list. */
-const holder = (path: Path): string => [...path].reverse().find((segment): segment is string => typeof segment === "string") ?? "";
-
 function collect(node: unknown, path: Path, prose: boolean, sites: Site[]): void {
   if (node === null || typeof node !== "object") return;
   const record = node as Record<string | number, unknown>;
@@ -107,7 +94,7 @@ function collect(node: unknown, path: Path, prose: boolean, sites: Site[]): void
     const text = prose || (typeof key === "string" && PROSE.has(key));
     if (typeof value !== "string") {
       collect(value, here, text, sites);
-    } else if (!text && !CLOSED.has(holder(here)) && !(isLiteral && key === "value") && !(key === "key" && record["kind"] === "context")) {
+    } else if (!text && !(isLiteral && key === "value") && !(key === "key" && record["kind"] === "context")) {
       sites.push({ path: here, parent: record, key, original: value });
     }
   }

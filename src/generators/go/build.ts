@@ -1,8 +1,8 @@
-import { error, warning, type Diagnostic } from "../../core/diagnostics.ts";
+import { error, info, warning, type Diagnostic } from "../../core/diagnostics.ts";
 import type { Expr } from "../../core/expr.ts";
 import { resolveText, type LocalizedText } from "../../core/locale.ts";
 import { snakeCase, splitWords } from "../../core/naming.ts";
-import type { FieldDef } from "../../core/types.ts";
+import { isHidden, type FieldDef, type TypeDescriptor } from "../../core/types.ts";
 import type { AppIR } from "../../compiler/ir.ts";
 import { ROW_OPERATIONS, isAlwaysPresent, scopeTargetEntity, type ResolvedDto } from "../../compiler/resolve.ts";
 import type { ResourceOperationDef } from "../../dsl/level-1-spec/api.ts";
@@ -10,10 +10,13 @@ import type { EffectStep } from "../../dsl/level-1-spec/logic.ts";
 import type { ActionTriggerDef, ColumnDef, DetailViewDef, FieldPresentation, FormViewDef, ListViewDef } from "../../dsl/level-1-spec/view.ts";
 import { STATUS_BY_CATEGORY } from "../openapi/index.ts";
 import { quote } from "../sql/dialect.ts";
-import { buildRelationalSchema, identifier, identityTableNames, type RelationalSchema } from "../sql/schema.ts";
+import { placesOf, roundedTo } from "../sql/decimals.ts";
+import { buildRelationalSchema, decimalText, identifier, identityTableNames, momentText, timeText, type RelationalSchema } from "../sql/schema.ts";
 import { appContract, buildApi } from "./api.ts";
-import { compileExpr, NotCompilable, type ExprEnv } from "./exprsql.ts";
+import { compileExpr, fieldPlaces, NotCompilable, type ExprEnv } from "./exprsql.ts";
 import { messagesFor } from "./messages.ts";
+import { unreadableInGo } from "./patterns.ts";
+import { conflict, ownPatterns } from "./routes.ts";
 
 /**
  * Turns a compiled application into what the Go runtime serves: a model it
@@ -49,6 +52,12 @@ export interface FieldModel {
   minDate?: string;
   maxDate?: string;
   scale?: number;
+  /** How many digits a decimal has in all. */
+  precision?: number;
+  /** What a duration is counted in: `ms`, `seconds`, `minutes`, `hours` or `days`. */
+  unit?: string;
+  /** A decimal with more digits than SQLite counts exactly, kept as text. */
+  wide?: true;
   default?: unknown;
   hint?: string;
   placeholder?: string;
@@ -58,6 +67,12 @@ export interface FieldModel {
   /** Permissions asked for to see the field and to set it, beyond the record's own access. */
   read?: string;
   write?: string;
+  /** Holds the id of a user, stamped by the server and shown by name. */
+  user?: true;
+  /** Its values are kept out of the audit log. */
+  redact?: true;
+  /** Can be set, and is never sent to anyone: writeOnly or secret. */
+  hidden?: true;
 }
 
 interface EntityModel {
@@ -163,6 +178,8 @@ export interface GoBuild {
   readonly server: Readonly<Record<string, unknown>>;
   readonly client: ClientModel;
   readonly schema: RelationalSchema;
+  /** Where in the specification each constraint and index comes from. */
+  readonly schemaOrigins: ReadonlyMap<string, string>;
   /** OpenAPI document of the JSON API the application serves. */
   readonly contract: Readonly<Record<string, unknown>>;
   /** Template file name (without directory) -> content. */
@@ -172,7 +189,7 @@ export interface GoBuild {
 
 const NO_CLIENT: ClientModel = { params: {}, views: {}, routes: [], nav: [], homePath: "", details: {} };
 
-const RESERVED_PATHS = ["/api", "/login", "/logout", "/signup", "/settings", "/static", "/_"];
+const RESERVED_PATHS = ["/api", "/healthz", "/readyz", "/login", "/logout", "/signup", "/settings", "/static", "/_"];
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -214,9 +231,10 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
   };
 
   const built = buildRelationalSchema(ir, { identityTables: true });
-  const empty: GoBuild = { model: {}, server: {}, client: NO_CLIENT, schema: built.schema, contract: {}, templates: new Map(), diagnostics };
+  const empty: GoBuild = { model: {}, server: {}, client: NO_CLIENT, schema: built.schema, schemaOrigins: built.origins, contract: {}, templates: new Map(), diagnostics };
 
-  if (spec.security.tenancy.mode === "databasePerTenant") {
+  // Anything but the two it knows how to keep apart is refused, so a mode added later cannot slip through.
+  if (spec.security.tenancy.mode !== "single" && spec.security.tenancy.mode !== "sharedSchema") {
     diagnostics.push(
       error(
         "GO_TENANCY_NOT_SUPPORTED",
@@ -232,7 +250,8 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
   const columnsOf = (entity: string, field: string): string[] =>
     (tableOf.get(entity)?.columns ?? []).filter((c) => c.field === field).map((c) => c.name);
   const identity = identityTableNames();
-  const auditLog = built.schema.tables.find((t) => t.name === "sys_audit_log")?.name ?? "";
+  const auditTable = built.schema.tables.find((t) => t.name === "sys_audit_log");
+  const auditLog = auditTable?.name ?? "";
 
   // -- Request-context parameters used by compiled expressions ---------------
 
@@ -272,13 +291,44 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
   };
   let subqueries = 0;
 
+  /** How a value of a type is held in the database, when it is a number. */
+  const heldAs = (type: TypeDescriptor | undefined): "number" | "text" | undefined => {
+    switch (type?.kind) {
+      case "int":
+      case "float":
+      case "duration":
+        return "number";
+      case "decimal":
+        return type.precision > 15 ? "text" : "number";
+      default:
+        return undefined;
+    }
+  };
+  /** How many decimals a stored value of a type has, when that is certain. Money counts by its amount. */
+  const placesIn = (type: TypeDescriptor | undefined): number | undefined =>
+    type?.kind === "decimal" ? type.scale : type?.kind === "int" || type?.kind === "duration" || type?.kind === "money" ? 0 : undefined;
+  /** The type of the field at the end of a path through relations. */
+  const typeAt = (entity: string, path: readonly string[]): TypeDescriptor | undefined => {
+    let current: string | undefined = entity;
+    for (const segment of path.slice(0, -1)) current = current !== undefined ? spec.entities[current]?.relations?.[segment]?.target : undefined;
+    return resolved.entities[current ?? ""]?.fields.find((f) => f.name === path[path.length - 1])?.def.type;
+  };
+
   /**
    * An environment in which an expression is about one record of `entity`,
    * read under `alias`. A path through to-one relations becomes a scalar
    * subquery; an aggregate over a one-to-many relation a correlated one.
    */
-  const recordEnv = (entity: string, withInput = false, alias = "t"): ExprEnv => ({
+  const recordEnv = (entity: string, inputs?: ReadonlyMap<string, TypeDescriptor>, alias = "t"): ExprEnv => ({
     param,
+    number(scope, path) {
+      if (scope === "self") return heldAs(typeAt(entity, path));
+      // A decimal is submitted as text, whatever its column holds.
+      const type = inputs?.get(path[0] ?? "");
+      return type?.kind === "decimal" ? "text" : heldAs(type);
+    },
+    type: (scope, path) => (scope === "self" ? typeAt(entity, path) : inputs?.get(path[0] ?? ""))?.kind,
+    places: (scope, path) => placesIn(scope === "self" ? typeAt(entity, path) : inputs?.get(path[0] ?? "")),
     self(path, accessor) {
       const name = path[path.length - 1];
       if (name === undefined) throw new NotCompilable("it reads a field without a name");
@@ -322,14 +372,16 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
       const link =
         `${inner}.${quote(columnFor(relation.target, relation.foreignKey))} = ${alias}.${quote(keyColumnOf(entity))}` +
         sameTenant(inner, relation.target, alias, entity);
-      const filter = expr.where !== undefined ? ` AND (${compileInner(expr.where, recordEnv(relation.target, false, inner))})` : "";
+      const filter = expr.where !== undefined ? ` AND (${compileInner(expr.where, recordEnv(relation.target, undefined, inner))})` : "";
       const rows = `FROM ${quote(table)} ${inner} WHERE ${link}${filter}`;
       // A money field is summed and compared by its amount.
       const value = (): string => {
         if (expr.field === undefined) throw new NotCompilable(`it takes the ${expr.op} over "${expr.relation}" without naming a field`);
         const [column] = columnsOf(relation.target, expr.field);
         if (column === undefined) throw new NotCompilable(`"${expr.field}" is not a stored field of ${relation.target}`);
-        return `${inner}.${quote(column)}`;
+        const held = `${inner}.${quote(column)}`;
+        // Whole numbers would stop the statement when their sum has no room; as floating point it has.
+        return expr.op === "sum" || heldAs(typeAt(relation.target, [expr.field])) === "text" ? `CAST(${held} AS REAL)` : held;
       };
       switch (expr.op) {
         case "exists":
@@ -346,13 +398,14 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
           throw new NotCompilable(`it asks whether all of "${expr.relation}" satisfy a condition`);
       }
     },
-    ...(withInput
+    ...(inputs !== undefined
       ? {
           input(path: readonly string[]) {
             const [name] = path;
             if (path.length !== 1 || name === undefined || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
               throw new NotCompilable(`it reads the nested input "${path.join(".")}"`);
             }
+            if (!inputs.has(name)) throw new NotCompilable(`it reads the input "${name}", which the target cannot collect`);
             return `:in_${name}`;
           },
         }
@@ -372,6 +425,7 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
 
   // -- Fields ----------------------------------------------------------------
 
+  const redacted = new Set<string>(spec.security.audit?.redactPrivacyLevels ?? []);
   const fieldModel = (name: string, def: FieldDef, columns: readonly string[], origin: string, required: boolean): FieldModel => {
     const type = def.type;
     let kind: string;
@@ -409,6 +463,9 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
       readOnly: def.readOnly === true,
       immutable: def.immutable === true,
     };
+    if (isHidden(def)) model.hidden = true;
+    // What is never shown is not written to a log either.
+    if (isHidden(def) || (def.privacy !== undefined && redacted.has(def.privacy))) model.redact = true;
     if (def.hint !== undefined) model.hint = text(def.hint);
     if (def.placeholder !== undefined) model.placeholder = text(def.placeholder);
     if (def.default !== undefined && def.default !== null && typeof def.default !== "object") model.default = def.default;
@@ -428,9 +485,19 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
       case "duration":
         if (type.min !== undefined) model.min = type.min;
         if (type.max !== undefined) model.max = type.max;
+        if (type.kind === "duration") model.unit = type.unit;
+        break;
+      case "time":
+        if (typeof model.default === "string") model.default = timeText(model.default);
+        break;
+      case "datetime":
+        if (typeof model.default === "string") model.default = momentText(model.default);
         break;
       case "decimal":
         model.scale = type.scale;
+        model.precision = type.precision;
+        if (heldAs(type) === "text") model.wide = true;
+        if (typeof model.default === "string") model.default = decimalText(model.default, type.scale);
         if (type.min !== undefined) model.min = Number(type.min);
         if (type.max !== undefined) model.max = Number(type.max);
         break;
@@ -461,6 +528,21 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
     return model;
   };
 
+  /** A pattern the application could not apply is refused: leaving it out would let everything through. */
+  const checkPattern = (type: TypeDescriptor, path: string): void => {
+    if (type.kind !== "string" || type.pattern === undefined) return;
+    const why = unreadableInGo(type.pattern);
+    if (why === undefined) return;
+    diagnostics.push(
+      error(
+        "GO_PATTERN_NOT_SUPPORTED",
+        `${path}.type.pattern`,
+        `The pattern ${type.pattern} cannot be read by Go: ${why}.`,
+        "Write a simpler pattern, and put what it leaves out in the field's validate, with e.contains, e.startsWith or e.length.",
+      ),
+    );
+  };
+
   // -- Entities --------------------------------------------------------------
 
   const entities: Record<string, EntityModel> = {};
@@ -480,8 +562,23 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
     const fields: FieldModel[] = [];
     for (const f of entity.fields) {
       const cols = columnsOf(name, f.name);
+      checkPattern(f.def.type, `entities.${name}.fields.${f.name}`);
+      if (f.def.searchable === true && f.def.type.kind !== "string" && f.def.type.kind !== "text") {
+        unsupported("GO_SEARCH_NOT_SUPPORTED", `entities.${name}.fields.${f.name}.searchable`, `"${f.name}" is searchable, but the Go target only searches text; what is written in the search field is not looked for there.`);
+      }
       if (cols.length > 0) fields.push({ ...fieldModel(f.name, f.def, cols, f.origin, f.def.required === true), ...resolved.security.fieldAccess[name]?.[f.name] });
     }
+
+    def.sequences?.forEach((sequence, i) => {
+      const path = `entities.${name}.sequences[${i}]`;
+      const field = def.fields[sequence.field];
+      const message = `The Go target does not hand out the numbers of a sequence: "${sequence.field}" stays empty.`;
+      if (field?.required === true && field.default === undefined) {
+        diagnostics.push(error("GO_SEQUENCE_NOT_SUPPORTED", path, `${message} It is required, so no "${name}" could be created.`, `Leave required out of "${sequence.field}", or take the sequence away and let people fill it in.`));
+      } else {
+        unsupported("GO_SEQUENCE_NOT_SUPPORTED", path, message);
+      }
+    });
 
     const stamps: Record<string, string> = {};
     for (const f of entity.fields) {
@@ -506,15 +603,20 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
         stamps[column] = scopeName === "own" ? "actor" : scopeName;
       }
       const rules = (granted?.rules ?? []).map((rule, i) =>
-        compile(rule, env, `security.rowPolicies (${name}, ${operation}, rule ${i + 1})`, `A row rule for ${operation} on "${name}"`),
+        compile(rule, env, `security.rowPolicies[${granted?.policies[i]}].rule`, `A row rule for ${operation} on "${name}"`),
       );
       access[operation] = { scope, rules };
+    }
+
+    for (const field of fields) {
+      if (field.kind === "uuid" && (stamps[field.column] === "actor" || (field.name === "archivedBy" && field.origin !== "declared"))) field.user = true;
     }
 
     const tenantColumn =
       rowAccess?.tenantIsolation === "column" && rowAccess.tenantField !== undefined ? (columnsOf(name, rowAccess.tenantField)[0] ?? "") : "";
     const keyKind = def.primaryKey?.kind;
-    const display = def.displayField ?? fields.find((f) => f.name === "name" || f.name === "title")?.name ?? key;
+    // Everyone who may read a record that refers to this one reads its name, so a field that is never shown cannot be it.
+    const display = fields.find((f) => f.hidden !== true && (def.displayField !== undefined ? f.name === def.displayField : f.name === "name" || f.name === "title"))?.name ?? key;
 
     entities[name] = {
       name,
@@ -530,7 +632,7 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
       machine: entity.stateMachine ?? "",
       audited: (def.traits ?? []).includes("auditable") && auditLog !== "",
       search: entity.fields
-        .filter((f) => f.def.searchable === true && (f.def.type.kind === "string" || f.def.type.kind === "text") && columnsOf(name, f.name).length === 1)
+        .filter((f) => f.def.searchable === true && !isHidden(f.def) && (f.def.type.kind === "string" || f.def.type.kind === "text") && columnsOf(name, f.name).length === 1)
         .map((f) => f.name),
       access,
       stamps,
@@ -558,23 +660,61 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
 
   // -- State machines --------------------------------------------------------
 
+  /**
+   * A value on its way into a column. What is calculated is rounded to what the
+   * field holds, and a decimal kept as text is written with all its decimals,
+   * like any other.
+   */
+  const assigned = (sql: string, value: Expr<unknown>, entity: string, field: string, env: ExprEnv, inputs: ReadonlyMap<string, TypeDescriptor>): string => {
+    const type = typeAt(entity, [field]);
+    if (value.kind === "literal" && typeof value.value === "string") {
+      if (type?.kind === "time") return `'${timeText(value.value)}'`;
+      if (type?.kind === "datetime") return `'${momentText(value.value)}'`;
+    }
+    const scale = placesIn(type);
+    if (type === undefined || scale === undefined || (value.kind === "literal" && value.value === null)) return sql;
+
+    const found = placesOf(value, fieldPlaces(env));
+    if (type.kind !== "decimal" || heldAs(type) !== "text") {
+      if (found !== undefined && found.endless !== true && found.places <= scale && (!found.calculated || scale === 0)) return sql;
+      return type.kind === "decimal" ? roundedTo(sql, found, scale) : `CAST(${roundedTo(sql, found, 0)} AS INTEGER)`;
+    }
+
+    if (value.kind === "literal" && found !== undefined && found.places <= scale && !/e/i.test(String(value.value))) return `'${decimalText(String(value.value), scale)}'`;
+    if (value.kind === "field" && (value.scope === "input" || value.scope === "self")) {
+      const from = value.scope === "input" ? inputs.get(value.path[0] ?? "") : typeAt(entity, value.path);
+      const has = placesIn(from);
+      // Written as text already, or a whole number: the missing decimals are added to the text, so that no digit goes through floating point.
+      const exact = from?.kind === "int" || from?.kind === "duration" || (from?.kind === "decimal" && (value.scope === "input" || heldAs(from) === "text"));
+      if (exact && has !== undefined && has <= scale) return has === scale ? sql : `${sql} || '${has === 0 ? "." : ""}${"0".repeat(scale - has)}'`;
+    }
+    // Adding zero takes the sign off a zero that was a hair below.
+    return `(SELECT CASE WHEN v IS NOT NULL THEN printf('%.${scale}f', ${roundedTo("v", found, scale)} + 0.0) END FROM (SELECT ${sql} AS v))`;
+  };
+
   const machines: Record<string, unknown> = {};
   for (const [name, machine] of sortedEntries(spec.stateMachines)) {
     if (entities[machine.entity] === undefined) continue;
-    const env = recordEnv(machine.entity, true);
     const transitions = machine.transitions.map((t, i) => {
       const path = `stateMachines.${name}.transitions[${i}]`;
       const inputs: FieldModel[] = [];
       const inputDto = t.inputDto !== undefined ? resolved.dtos[t.inputDto] : undefined;
+      const collected = new Map<string, TypeDescriptor>();
       for (const f of inputDto?.fields ?? []) {
         if (f.def === undefined) continue;
+        // A field taken from the entity has been looked at there.
+        const dto = t.inputDto !== undefined ? spec.dtos[t.inputDto] : undefined;
+        if (dto?.kind === "standaloneDto") checkPattern(f.def.type, `dtos.${t.inputDto}.fields.${f.name}`);
+        else if (dto?.extraFields?.[f.name] !== undefined) checkPattern(f.def.type, `dtos.${t.inputDto}.extraFields.${f.name}`);
         const model = fieldModel(f.name, f.def, [], "input", f.required);
         if (model.kind === "other" || model.kind === "money" || model.kind === "ref") {
           unsupported("GO_FIELD_NOT_SUPPORTED", `${path}.inputDto`, `Input "${f.name}" of transition "${t.action}" has a type the Go target cannot collect here; it is left out.`);
           continue;
         }
         inputs.push(model);
+        collected.set(f.name, f.def.type);
       }
+      const env = recordEnv(machine.entity, collected);
 
       const sets: { column: string; sql: string }[] = [];
       const asserts: { sql: string; code: string; status: number; message: string }[] = [];
@@ -592,7 +732,7 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
               // A condition that cannot be evaluated denies. A value that cannot be evaluated has no
               // such safe stand-in: writing "false" into the column would be a wrong fact, so it is left alone.
               try {
-                sets.push({ column, sql: compileExpr(value, env) });
+                sets.push({ column, sql: assigned(compileExpr(value, env), value, machine.entity, fieldName, env, collected) });
               } catch (cause) {
                 if (!(cause instanceof NotCompilable)) throw cause;
                 unsupported(
@@ -624,13 +764,25 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
         );
       }
 
+      let guardAsks = false;
+      const guardEnv: ExprEnv = {
+        ...env,
+        input(path) {
+          guardAsks = true;
+          return env.input?.(path) ?? "NULL";
+        },
+      };
+      const guard = t.guard !== undefined ? compile(t.guard, guardEnv, `${path}.guard`, `The guard of transition "${t.action}"`) : "";
+
       return {
         action: t.action,
         label: text(t.label, humanize(t.action)),
         tone: t.tone ?? "neutral",
         from: typeof t.from === "string" ? [t.from] : [...t.from],
         to: t.to,
-        guard: t.guard !== undefined ? compile(t.guard, env, `${path}.guard`, `The guard of transition "${t.action}"`) : "",
+        guard,
+        // Such a guard has no answer until the form is sent, so the page offers the transition.
+        ...(guardAsks && guard !== "0" ? { guardAsks } : {}),
         guardMessage: text(t.guardMessage),
         confirm: text(t.confirm),
         requireReason: t.requireReason === true,
@@ -710,7 +862,7 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
       continue;
     }
     if (RESERVED_PATHS.some((reserved) => route.path === reserved || route.path.startsWith(`${reserved}/`))) {
-      diagnostics.push(error("GO_ROUTE_RESERVED", path, `Route "${name}" uses the path "${route.path}", which the generated application reserves for itself.`));
+      diagnostics.push(error("GO_ROUTE_RESERVED", path, `Route "${name}" uses the path "${route.path}", which the generated application reserves for itself.`, `Give the entity, or the route, another address: path: "/app${/^\/[^/]*/.exec(route.path)?.[0] ?? ""}".`));
       continue;
     }
     if (route.public === true) {
@@ -745,11 +897,12 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
   };
 
   const lookupFor = (target: string, viaOperation?: string, labelField?: string): LookupModel => {
+    const label = labelField !== undefined ? fieldOf(target, labelField) : undefined;
     const operation = viaOperation !== undefined && resource(viaOperation)?.entity === target ? viaOperation : resourceOf(target);
     return {
       entity: target,
       action: operation !== "" ? actionId(`${operation}.list`) : "",
-      label: labelField !== undefined && fieldOf(target, labelField) !== undefined ? labelField : "",
+      label: label !== undefined && label.hidden !== true ? label.name : "",
     };
   };
 
@@ -1194,6 +1347,25 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
     })
     .sort((a, b) => a.name.localeCompare(b.name, "en"));
   const live = new Set(liveRoutes.map((r) => r.name));
+
+  // Go's router refuses to start with addresses it cannot choose between.
+  const patterns = liveRoutes.map((route) => ({ route, path: route.path, methods: views[route.view]?.kind === "form" ? (["GET", "POST"] as const) : (["GET"] as const) }));
+  patterns.forEach((one, i) => {
+    const path = `ui.routes.${one.route.name}`;
+    const advice = "Give the entity, or the route, an address of its own that does not go through another's.";
+    if (one.path.split("/").filter((part) => part.startsWith("{")).length > 1) {
+      diagnostics.push(error("GO_ROUTE_CONFLICT", path, `Route "${one.route.name}" has the parameter ":id" twice in "${one.path}"; an address names one record.`, advice));
+      return;
+    }
+    if (one.path === `${base}/`) return; // that page alone
+    for (const other of [...patterns.slice(0, i).filter((p) => p.path !== `${base}/`).map((p) => ({ ...p, what: `route "${p.route.name}"` })), ...ownPatterns(base).map((p) => ({ ...p, what: "the application itself" }))]) {
+      const example = conflict(one, other);
+      if (example === undefined) continue;
+      diagnostics.push(error("GO_ROUTE_CONFLICT", path, `Route "${one.route.name}" (${one.path}) and ${other.what} (${other.path}) both match addresses like "${example}", and neither is more specific.`, advice));
+      return;
+    }
+  });
+
   for (const view of Object.values(views)) {
     view.triggers = view.triggers.filter((t) => live.has(t.route));
     for (const f of [...view.fields, ...(view.related ?? []).flatMap((r) => r.fields)]) if (!live.has(f.link)) f.link = "";
@@ -1223,6 +1395,25 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
   const session = spec.security.authSchemes.find((scheme) => scheme.kind === "sessionCookie");
   if (session === undefined) {
     unsupported("GO_AUTH_SCHEME_NOT_SUPPORTED", "security.authSchemes", "The Go target signs users in with a session cookie; the declared schemes are not used.");
+  }
+  const { audit, passwordPolicy, defaultRateLimit, permissions } = spec.security;
+  const unenforced = (path: string, what: string): void => unsupported("GO_SECURITY_SETTING_NOT_ENFORCED", path, `${what} The generated application does not do this, so it must be seen to in another way.`);
+  if (passwordPolicy?.requireMfa === true) unenforced("security.passwordPolicy.requireMfa", "Everyone is to sign in with a second factor.");
+  if (session?.requireMfaForAdmins === true) unenforced("security.authSchemes", "Administrators are to sign in with a second factor (requireMfaForAdmins).");
+  if (audit?.retentionDays !== undefined) unenforced("security.audit.retentionDays", `The audit log is to be kept for ${audit.retentionDays} days and then deleted; it is kept for ever.`);
+  for (const [name, permission] of sortedEntries(permissions)) {
+    if (permission.requireDualApproval === true) unenforced(`security.permissions.${name}`, `What "${name}" allows is to be approved by two people.`);
+  }
+  const others = (spec.security.tenancy.plans ?? []).slice(1);
+  if (others.length > 0) {
+    diagnostics.push(
+      info(
+        "GO_PLAN_NOT_SUPPORTED",
+        "security.tenancy.plans[1]",
+        `Every workspace starts on the first plan, and nothing in the generated application moves it to ${others.map((plan) => `"${plan.key}"`).join(" or ")}.`,
+        `Change the column "plan" of ${identity.tenants} in the database yourself.`,
+      ),
+    );
   }
   const roles = sortedEntries(resolved.security.roles).map(([name, role]) => ({
     name,
@@ -1265,8 +1456,12 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
       features: plan.features ?? [],
       limits: plan.limits ?? {},
     })),
+    ...(defaultRateLimit !== undefined ? { rateLimit: { perMinute: defaultRateLimit.requestsPerMinute, burst: defaultRateLimit.burst ?? defaultRateLimit.requestsPerMinute } } : {}),
     // What each limit counts. A row limit is counted in the entity's own table.
-    limits: Object.entries(spec.security.tenancy.limits ?? {}).map(([key, limit]) => ({
+    limits: resolved.order.limits.flatMap((key) => {
+      const limit = spec.security.tenancy.limits?.[key];
+      return limit === undefined ? [] : [{ key, limit }];
+    }).map(({ key, limit }) => ({
       key,
       counts: limit.counts,
       label: text(limit.label),
@@ -1277,6 +1472,8 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
     roles,
     enums,
     entities,
+    /** Whether an entry in the audit log says which tenant it is about, also for records all tenants share. */
+    auditTenant: auditTable?.columns.some((column) => column.name === "tenant_id") === true,
     machines,
     actions,
     api: api.operations,
@@ -1285,5 +1482,5 @@ export function buildGoApp(ir: AppIR, locale: string, base = ""): GoBuild {
   };
 
   const client: ClientModel = { params, views, routes: liveRoutes, nav, homePath, details };
-  return { model: { ...server, ...client }, server, client, schema: built.schema, contract: appContract(ir, api, server.session.cookieName), templates, diagnostics };
+  return { model: { ...server, ...client }, server, client, schema: built.schema, schemaOrigins: built.origins, contract: appContract(ir, api, server.session.cookieName), templates, diagnostics };
 }

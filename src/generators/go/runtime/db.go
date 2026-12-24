@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -34,42 +34,58 @@ func openDB(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// initSchema creates the schema in an empty database, and refuses to run
-// against a database that was created from a different schema: migrations are
-// not generated yet, and guessing would risk the data.
-func initSchema(ctx context.Context, db *sql.DB, m *Model) error {
-	info := quote(m.Identity.Tables["schemaInfo"])
-	sum := sha256.Sum256([]byte(schemaSQL))
-	want := hex.EncodeToString(sum[:])
+// prepareDatabase creates the schema in an empty database, and brings one made
+// by another version to this version's schema. With migrate false it leaves
+// the latter alone and says what is wrong.
+func prepareDatabase(ctx context.Context, path string, m *Model, migrate bool) error {
+	// Readable by the owner alone, since it holds password hashes. SQLite gives its -wal and -shm files the same mode.
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("the database file cannot be opened: %w", err)
+	}
+	file.Close()
 
-	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&tables); err != nil {
+	have, err := schemaHash(ctx, path, m)
+	if err != nil || have == m.SchemaHash {
 		return err
 	}
-	if tables == 0 {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
-			return fmt.Errorf("creating schema: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO `+info+` ("key", "value") VALUES ('schema_hash', ?)`, want); err != nil {
-			return err
-		}
-		return tx.Commit()
+	if !migrate {
+		return errors.New("the database has the schema of another version; start this version on it first, or run its migrate command")
 	}
+	return migrateDatabase(ctx, path, m, migrateOptions{}, func(step string) { slog.Info("migration: " + step) })
+}
 
-	var have string
-	err := db.QueryRowContext(ctx, `SELECT "value" FROM `+info+` WHERE "key" = 'schema_hash'`).Scan(&have)
+// schemaHash is the stored hash of the schema the database has, after creating the schema if there was none.
+func schemaHash(ctx context.Context, path string, m *Model) (string, error) {
+	db, err := openDB(path)
 	if err != nil {
-		return fmt.Errorf("the database was not created by this application: %w", err)
+		return "", err
 	}
-	if have != want {
-		return errors.New("the database was created from a different version of the schema; migrations are not generated yet, so start from a new database file or migrate it by hand")
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil) // takes the write lock, so two programs cannot both find it empty
+	if err != nil {
+		return "", err
 	}
-	return nil
+	defer tx.Rollback()
+	info := quote(m.Identity.Tables["schemaInfo"])
+	tables, err := count(ctx, tx, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~'`)
+	if err != nil {
+		return "", err
+	}
+	if tables == 0 {
+		if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
+			return "", fmt.Errorf("creating schema: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+info+` ("key", "value") VALUES ('schema_hash', ?)`, m.SchemaHash); err != nil {
+			return "", err
+		}
+		return m.SchemaHash, tx.Commit()
+	}
+	var have string
+	if err := tx.QueryRowContext(ctx, `SELECT "value" FROM `+info+` WHERE "key" = 'schema_hash'`).Scan(&have); err != nil {
+		return "", fmt.Errorf("the database was not created by this application: %w", err)
+	}
+	return have, nil
 }
 
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }

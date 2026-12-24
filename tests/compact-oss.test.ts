@@ -9,7 +9,7 @@ import { planeApp } from "../src/examples/plane/app.ts";
 import { planeCompact } from "../src/examples/plane/compact.ts";
 import { goGenerator } from "../src/generators/go/index.ts";
 import { sqliteGenerator } from "../src/generators/sql/index.ts";
-import { authoringLayerOf, validateApp, type AppIR, type AppSpec } from "../src/index.ts";
+import { authoringLayerOf, validateApp, type AppIR, type AppSpec } from "../src/toolkit.ts";
 import { compile } from "./helpers.ts";
 
 /**
@@ -112,7 +112,7 @@ for (const pair of pairs) {
         derived.map((d) => `${d.severity} ${d.code}`),
         written.map((d) => `${d.severity} ${d.code}`),
       );
-      for (const d of derived) assert.match(d.path, /^(entities\.\w+\.lifecycle|extend\.)/, `${d.code} at ${d.path}`);
+      for (const d of derived) assert.match(d.path, /^(entities\.\w+\.(lifecycle|fields\.)|extend\.)/, `${d.code} at ${d.path}`);
     });
 
     it("has the same tables, columns, constraints and indexes", () => {
@@ -154,7 +154,9 @@ for (const pair of pairs) {
       const reach = (ir: AppIR): unknown =>
         Object.fromEntries(Object.entries(ir.resolved.security.roles).map(([name, role]) => [name, { isAdmin: role.isAdmin, grants: Object.fromEntries(Object.entries(role.grants).sort()) }]));
       assert.deepEqual(reach(compact), reach(hand));
-      assert.deepEqual(compact.resolved.security.rowAccess, hand.resolved.security.rowAccess);
+      // Which policy a rule stood in differs: that is where it was written, not what it decides.
+      const rows = (ir: AppIR): unknown => JSON.parse(JSON.stringify(ir.resolved.security.rowAccess, (key, value: unknown) => (key === "policies" ? undefined : value)));
+      assert.deepEqual(rows(compact), rows(hand));
     });
 
     it("moves each record through the same states, by the same actions", () => {

@@ -1,14 +1,18 @@
 import { error, warning, type Diagnostic } from "../core/diagnostics.ts";
-import { closestMatch } from "../core/naming.ts";
-import type { FieldDef, FieldMap, TypeDescriptor } from "../core/types.ts";
+import { closestMatch, own } from "../core/naming.ts";
+import { checkShape } from "../core/shape.ts";
+import { isHidden, type FieldDef, type FieldMap, type TypeDescriptor } from "../core/types.ts";
 import type { AuthRequirement } from "../dsl/level-1-spec/api.ts";
 import type { AppSpec } from "../dsl/level-1-spec/app.ts";
+import type { RelationDef } from "../dsl/level-1-spec/entity.ts";
 import type { EffectStep } from "../dsl/level-1-spec/logic.ts";
+import { appShape } from "../dsl/level-1-spec/shapes.ts";
 import type { ActionTarget, ActionTriggerDef } from "../dsl/level-1-spec/view.ts";
 import { authoringLayerOf, relocateDiagnostics } from "../core/origins.ts";
 import { findField, resolveDtos, resolveEntities } from "./resolve.ts";
 import { checkSecurity } from "./validate-security.ts";
 import { checkSemantics } from "./validate-semantics.ts";
+import { checkStyle, checkTranslations } from "./validate-text.ts";
 import { checkValues } from "./validate-values.ts";
 
 /**
@@ -18,9 +22,12 @@ import { checkValues } from "./validate-values.ts";
  * machine reachability, DTO projection safety, and UI bindings before any
  * target generator runs.
  *
- * Runs in two passes: this module checks that every name resolves to a
- * definition; `validate-semantics.ts` then checks that the definitions fit
- * together (expression scopes, wire shapes, payloads, view bindings).
+ * Runs in passes. First the specification is held against the shape of the
+ * format, since it may have been run without being type checked; when that
+ * fails, nothing else can be relied on and the rest is not attempted. Then this
+ * module checks that every name resolves to a definition, and
+ * `validate-semantics.ts` that the definitions fit together (expression
+ * scopes, wire shapes, payloads, view bindings).
  */
 
 const DECIMAL_LITERAL = /^-?\d+(\.\d+)?$/;
@@ -32,8 +39,47 @@ export interface ValidationResult {
   readonly warnings: readonly Diagnostic[];
 }
 
-export function validateApp(spec: AppSpec): ValidationResult {
+/**
+ * A copy in which looking up a name finds what the author wrote and nothing
+ * else. In an ordinary object `toString` and `constructor` are always found,
+ * so a reference to an entity of that name would seem to have one.
+ */
+function withoutPrototypes<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withoutPrototypes) as T;
+  if (typeof value !== "object" || value === null) return value;
+  return Object.assign(Object.create(null), Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutPrototypes(item)]))) as T;
+}
+
+const result = (diagnostics: readonly Diagnostic[]): ValidationResult => {
+  const errors = diagnostics.filter((d) => d.severity === "error");
+  return { valid: errors.length === 0, diagnostics, errors, warnings: diagnostics.filter((d) => d.severity === "warning") };
+};
+
+export function validateApp(authored: AppSpec): ValidationResult {
+  // A specification written in a layer above reports its problems where the author wrote them.
+  const layer = authoringLayerOf(authored);
+  if (layer?.standIn === true) return result(layer.diagnostics);
+  const shape = checkShape(authored, appShape);
+  if (shape.diagnostics.length > 0) return result([...(layer?.diagnostics ?? []), ...relocateDiagnostics(shape.diagnostics, layer)]);
+
+  const copy = withoutPrototypes(authored);
+  const none: Readonly<Record<string, never>> = Object.create(null);
+  const spec: AppSpec = {
+    ...copy,
+    enums: copy.enums ?? none,
+    structs: copy.structs ?? none,
+    stateMachines: copy.stateMachines ?? none,
+    hooks: copy.hooks ?? none,
+    errors: copy.errors ?? none,
+    async: { events: none, jobs: none, schedules: none, emailTemplates: none, externalPorts: none, ...copy.async },
+  };
   const diagnostics: Diagnostic[] = [];
+
+  /** "Did you mean ...?", when one of the known names is close to the one that was written. */
+  const near = (name: string, known: Iterable<string> | object): string | undefined => {
+    const suggestion = closestMatch(name, Symbol.iterator in known ? known : Object.keys(known));
+    return suggestion !== undefined ? `Did you mean "${suggestion}"?` : undefined;
+  };
 
   const enums = spec.enums ?? {};
   const structs = spec.structs ?? {};
@@ -50,9 +96,10 @@ export function validateApp(spec: AppSpec): ValidationResult {
   const emailTemplates = spec.async?.emailTemplates ?? {};
 
   // Fields an entity actually has: declared ones plus those its primary key and traits provide.
-  const resolvedEntities = resolveEntities(spec);
+  const resolvedEntities = Object.assign(Object.create(null), resolveEntities(spec)) as ReturnType<typeof resolveEntities>;
   const hasField = (entityName: string, fieldName: string): boolean =>
     findField(resolvedEntities[entityName], fieldName) !== undefined;
+  const fieldNames = (entityName: string): string[] => resolvedEntities[entityName]?.fields.map((field) => field.name) ?? [];
 
   /** What can be invalidated: every operation by its own name, and the tags queries are cached under. */
   const cacheTags = new Set<string>(Object.keys(spec.operations));
@@ -80,7 +127,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
         }
         break;
       case "decimal":
-        if (type.precision <= 0 || type.scale < 0 || type.scale > type.precision) {
+        if (!Number.isInteger(type.precision) || !Number.isInteger(type.scale) || type.precision <= 0 || type.scale < 0 || type.scale > type.precision) {
           diagnostics.push(
             error("DECIMAL_INVALID", path, `Invalid decimal(precision=${type.precision}, scale=${type.scale}).`),
           );
@@ -98,17 +145,17 @@ export function validateApp(spec: AppSpec): ValidationResult {
         break;
       case "enum":
         if (!enums[type.enumName]) {
-          diagnostics.push(error("UNKNOWN_ENUM", path, `Unknown enum "${type.enumName}".`));
+          diagnostics.push(error("UNKNOWN_ENUM", path, `Unknown enum "${type.enumName}".`, near(type.enumName, enums)));
         }
         break;
       case "struct":
         if (!structs[type.structName]) {
-          diagnostics.push(error("UNKNOWN_STRUCT", path, `Unknown struct "${type.structName}".`));
+          diagnostics.push(error("UNKNOWN_STRUCT", path, `Unknown struct "${type.structName}".`, near(type.structName, structs)));
         }
         break;
       case "ref":
         if (!entities[type.entity]) {
-          diagnostics.push(error("UNKNOWN_ENTITY", path, `Reference targets unknown entity "${type.entity}".`));
+          diagnostics.push(error("UNKNOWN_ENTITY", path, `Reference targets unknown entity "${type.entity}".`, near(type.entity, entities)));
         }
         break;
       case "list":
@@ -159,7 +206,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     if (perm === undefined) return;
     if (use === "guards") usedPermissions.add(perm);
     if (perm !== "*" && !permissions[perm]) {
-      diagnostics.push(error("UNKNOWN_PERMISSION", path, `Unknown permission "${perm}".`));
+      diagnostics.push(error("UNKNOWN_PERMISSION", path, `Unknown permission "${perm}".`, near(perm, permissions)));
     }
   };
 
@@ -190,27 +237,27 @@ export function validateApp(spec: AppSpec): ValidationResult {
         case "updateEntity":
         case "deleteEntity":
           if (!entities[step.entity]) {
-            diagnostics.push(error("UNKNOWN_ENTITY", sPath, `Effect targets unknown entity "${step.entity}".`));
+            diagnostics.push(error("UNKNOWN_ENTITY", sPath, `Effect targets unknown entity "${step.entity}".`, near(step.entity, entities)));
           }
           break;
         case "emitEvent":
           if (!events[step.event]) {
-            diagnostics.push(error("UNKNOWN_EVENT", sPath, `Effect emits unknown domain event "${step.event}".`));
+            diagnostics.push(error("UNKNOWN_EVENT", sPath, `Effect emits unknown domain event "${step.event}".`, near(step.event, events)));
           }
           break;
         case "enqueueJob":
           if (!jobs[step.job]) {
-            diagnostics.push(error("UNKNOWN_JOB", sPath, `Effect enqueues unknown job "${step.job}".`));
+            diagnostics.push(error("UNKNOWN_JOB", sPath, `Effect enqueues unknown job "${step.job}".`, near(step.job, jobs)));
           }
           break;
         case "queueEmail":
           if (!emailTemplates[step.template]) {
-            diagnostics.push(error("UNKNOWN_EMAIL_TEMPLATE", sPath, `Unknown email template "${step.template}".`));
+            diagnostics.push(error("UNKNOWN_EMAIL_TEMPLATE", sPath, `Unknown email template "${step.template}".`, near(step.template, emailTemplates)));
           }
           break;
         case "callHook":
           if (!hooks[step.hook]) {
-            diagnostics.push(error("UNKNOWN_HOOK", sPath, `Effect calls unknown custom hook "${step.hook}".`));
+            diagnostics.push(error("UNKNOWN_HOOK", sPath, `Effect calls unknown custom hook "${step.hook}".`, near(step.hook, hooks)));
           }
           break;
         case "branch":
@@ -230,25 +277,25 @@ export function validateApp(spec: AppSpec): ValidationResult {
     switch (target.kind) {
       case "navigate":
         if (!spec.ui.routes[target.route]) {
-          diagnostics.push(error("UNKNOWN_ROUTE", path, `Action navigates to unknown route "${target.route}".`));
+          diagnostics.push(error("UNKNOWN_ROUTE", path, `Action navigates to unknown route "${target.route}".`, near(target.route, spec.ui.routes)));
         }
         break;
       case "openView":
         if (!spec.ui.views[target.view]) {
-          diagnostics.push(error("UNKNOWN_VIEW", path, `Action opens unknown view "${target.view}".`));
+          diagnostics.push(error("UNKNOWN_VIEW", path, `Action opens unknown view "${target.view}".`, near(target.view, spec.ui.views)));
         }
         break;
       case "invokeCommand":
       case "exportCsv":
         if (!operations[target.operation]) {
-          diagnostics.push(error("UNKNOWN_OPERATION", path, `Action references unknown operation "${target.operation}".`));
+          diagnostics.push(error("UNKNOWN_OPERATION", path, `Action references unknown operation "${target.operation}".`, near(target.operation, operations)));
         }
         break;
       case "triggerTransition": {
         const sm = stateMachines[target.stateMachine];
         if (!sm) {
           diagnostics.push(
-            error("UNKNOWN_STATE_MACHINE", path, `Action references unknown state machine "${target.stateMachine}".`),
+            error("UNKNOWN_STATE_MACHINE", path, `Action references unknown state machine "${target.stateMachine}".`, near(target.stateMachine, stateMachines)),
           );
         } else if (!sm.transitions.some((tr) => tr.action === target.action)) {
           diagnostics.push(
@@ -256,6 +303,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
               "UNKNOWN_TRANSITION",
               path,
               `State machine "${target.stateMachine}" has no transition action "${target.action}".`,
+              near(target.action, sm.transitions.map((tr) => tr.action)),
             ),
           );
         }
@@ -319,14 +367,14 @@ export function validateApp(spec: AppSpec): ValidationResult {
 
     if (entity.primaryKey?.kind === "natural" && !entity.fields[entity.primaryKey.field]) {
       diagnostics.push(
-        error("UNKNOWN_FIELD", `${ePath}.primaryKey`, `Natural primary key field "${entity.primaryKey.field}" does not exist.`),
+        error("UNKNOWN_FIELD", `${ePath}.primaryKey`, `Natural primary key field "${entity.primaryKey.field}" does not exist.`, near(entity.primaryKey.field, fieldNames(entityName))),
       );
     }
     if (entity.primaryKey?.kind === "composite") {
       for (const pkField of entity.primaryKey.fields) {
         if (!entity.fields[pkField]) {
           diagnostics.push(
-            error("UNKNOWN_FIELD", `${ePath}.primaryKey`, `Composite primary key field "${pkField}" does not exist.`),
+            error("UNKNOWN_FIELD", `${ePath}.primaryKey`, `Composite primary key field "${pkField}" does not exist.`, near(pkField, fieldNames(entityName))),
           );
         }
       }
@@ -334,7 +382,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
 
     if (entity.displayField && !entity.fields[entity.displayField]) {
       diagnostics.push(
-        error("UNKNOWN_FIELD", `${ePath}.displayField`, `displayField "${entity.displayField}" does not exist.`),
+        error("UNKNOWN_FIELD", `${ePath}.displayField`, `displayField "${entity.displayField}" does not exist.`, near(entity.displayField, fieldNames(entityName))),
       );
     }
 
@@ -342,7 +390,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       const sm = stateMachines[entity.stateMachine];
       if (!sm) {
         diagnostics.push(
-          error("UNKNOWN_STATE_MACHINE", `${ePath}.stateMachine`, `Unknown state machine "${entity.stateMachine}".`),
+          error("UNKNOWN_STATE_MACHINE", `${ePath}.stateMachine`, `Unknown state machine "${entity.stateMachine}".`, near(entity.stateMachine, stateMachines)),
         );
       } else if (sm.entity !== entityName) {
         diagnostics.push(
@@ -370,7 +418,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       const rPath = `${ePath}.relations.${relName}`;
       const targetEntity = entities[rel.target];
       if (!targetEntity) {
-        diagnostics.push(error("UNKNOWN_ENTITY", rPath, `Relation targets unknown entity "${rel.target}".`));
+        diagnostics.push(error("UNKNOWN_ENTITY", rPath, `Relation targets unknown entity "${rel.target}".`, near(rel.target, entities)));
         continue;
       }
       /** A key on a join entity must point at the entity the relation says it does. */
@@ -390,7 +438,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       };
       if (rel.kind === "belongsTo" && !entity.fields[rel.foreignKey]) {
         diagnostics.push(
-          error("UNKNOWN_FOREIGN_KEY", rPath, `belongsTo foreignKey "${rel.foreignKey}" does not exist on "${entityName}".`),
+          error("UNKNOWN_FOREIGN_KEY", rPath, `belongsTo foreignKey "${rel.foreignKey}" does not exist on "${entityName}".`, near(rel.foreignKey, fieldNames(entityName))),
         );
       }
 
@@ -400,6 +448,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
             "UNKNOWN_FOREIGN_KEY",
             rPath,
             `${rel.kind} foreignKey "${rel.foreignKey}" does not exist on target entity "${rel.target}".`,
+            near(rel.foreignKey, fieldNames(rel.target)),
           ),
         );
       }
@@ -407,11 +456,11 @@ export function validateApp(spec: AppSpec): ValidationResult {
         if (!rel.through) {
           diagnostics.push(error("MISSING_JOIN_ENTITY", rPath, `manyToMany relation "${relName}" requires "through".`));
         } else if (!entities[rel.through]) {
-          diagnostics.push(error("UNKNOWN_ENTITY", rPath, `manyToMany join entity "${rel.through}" does not exist.`));
+          diagnostics.push(error("UNKNOWN_ENTITY", rPath, `manyToMany join entity "${rel.through}" does not exist.`, near(rel.through, entities)));
         } else {
           // Both ends of the join: one key back to this entity, one on to the target.
           const joinFields = entities[rel.through]?.fields ?? {};
-          if (!joinFields[rel.foreignKey]) {
+          if (own(joinFields, rel.foreignKey) === undefined) {
             diagnostics.push(
               error(
                 "UNKNOWN_FOREIGN_KEY",
@@ -424,9 +473,9 @@ export function validateApp(spec: AppSpec): ValidationResult {
             checkPointsAt(rel.through, rel.foreignKey, entityName, `${rPath}.foreignKey`);
           }
           if (rel.targetKey !== undefined) {
-            if (!joinFields[rel.targetKey]) {
+            if (own(joinFields, rel.targetKey) === undefined) {
               diagnostics.push(
-                error("UNKNOWN_FOREIGN_KEY", `${rPath}.targetKey`, `manyToMany targetKey "${rel.targetKey}" does not exist on join entity "${rel.through}".`),
+                error("UNKNOWN_FOREIGN_KEY", `${rPath}.targetKey`, `manyToMany targetKey "${rel.targetKey}" does not exist on join entity "${rel.through}".`, near(rel.targetKey, joinFields)),
               );
             } else {
               checkPointsAt(rel.through, rel.targetKey, rel.target, `${rPath}.targetKey`);
@@ -460,7 +509,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       }
       if (rel.inverse && !targetEntity.relations?.[rel.inverse]) {
         diagnostics.push(
-          error("UNKNOWN_INVERSE_RELATION", rPath, `Inverse relation "${rel.inverse}" does not exist on "${rel.target}".`),
+          error("UNKNOWN_INVERSE_RELATION", rPath, `Inverse relation "${rel.inverse}" does not exist on "${rel.target}".`, near(rel.inverse, targetEntity.relations ?? {})),
         );
       }
     }
@@ -470,7 +519,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       for (const fName of idx.fields) {
         if (!hasField(entityName, fName)) {
           diagnostics.push(
-            error("UNKNOWN_FIELD", `${ePath}.indexes[${i}]`, `Index references unknown field "${fName}".`),
+            error("UNKNOWN_FIELD", `${ePath}.indexes[${i}]`, `Index references unknown field "${fName}".`, near(fName, fieldNames(entityName))),
           );
         }
       }
@@ -480,7 +529,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       for (const fName of ft.fields) {
         if (!entity.fields[fName]) {
           diagnostics.push(
-            error("UNKNOWN_FIELD", `${ePath}.fullText[${i}]`, `Full-text index references unknown field "${fName}".`),
+            error("UNKNOWN_FIELD", `${ePath}.fullText[${i}]`, `Full-text index references unknown field "${fName}".`, near(fName, fieldNames(entityName))),
           );
         }
       }
@@ -489,7 +538,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     entity.sequences?.forEach((seq, i) => {
       if (!entity.fields[seq.field]) {
         diagnostics.push(
-          error("UNKNOWN_FIELD", `${ePath}.sequences[${i}]`, `Sequence field "${seq.field}" does not exist.`),
+          error("UNKNOWN_FIELD", `${ePath}.sequences[${i}]`, `Sequence field "${seq.field}" does not exist.`, near(seq.field, fieldNames(entityName))),
         );
       }
     });
@@ -505,7 +554,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
 
     const sourceEntity = entities[dtoDef.sourceEntity];
     if (!sourceEntity) {
-      diagnostics.push(error("UNKNOWN_ENTITY", dPath, `Projected DTO references unknown entity "${dtoDef.sourceEntity}".`));
+      diagnostics.push(error("UNKNOWN_ENTITY", dPath, `Projected DTO references unknown entity "${dtoDef.sourceEntity}".`, near(dtoDef.sourceEntity, entities)));
       continue;
     }
 
@@ -517,7 +566,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       for (const fName of list ?? []) {
         if (!hasField(dtoDef.sourceEntity, fName)) {
           diagnostics.push(
-            error("UNKNOWN_FIELD", `${dPath}.${prop}`, `Field "${fName}" does not exist on entity "${dtoDef.sourceEntity}".`),
+            error("UNKNOWN_FIELD", `${dPath}.${prop}`, `Field "${fName}" does not exist on entity "${dtoDef.sourceEntity}".`, near(fName, fieldNames(dtoDef.sourceEntity))),
           );
         }
       }
@@ -529,7 +578,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     for (const origField of Object.keys(dtoDef.rename ?? {})) {
       if (!hasField(dtoDef.sourceEntity, origField)) {
         diagnostics.push(
-          error("UNKNOWN_FIELD", `${dPath}.rename`, `Renamed field "${origField}" does not exist on "${dtoDef.sourceEntity}".`),
+          error("UNKNOWN_FIELD", `${dPath}.rename`, `Renamed field "${origField}" does not exist on "${dtoDef.sourceEntity}".`, near(origField, fieldNames(dtoDef.sourceEntity))),
         );
       }
     }
@@ -537,12 +586,12 @@ export function validateApp(spec: AppSpec): ValidationResult {
     for (const [relName, inc] of Object.entries(dtoDef.include ?? {})) {
       if (!sourceEntity.relations?.[relName]) {
         diagnostics.push(
-          error("UNKNOWN_RELATION", `${dPath}.include.${relName}`, `Relation "${relName}" does not exist on "${dtoDef.sourceEntity}".`),
+          error("UNKNOWN_RELATION", `${dPath}.include.${relName}`, `Relation "${relName}" does not exist on "${dtoDef.sourceEntity}".`, near(relName, sourceEntity.relations ?? {})),
         );
       }
       if (!dtos[inc.dto]) {
         diagnostics.push(
-          error("UNKNOWN_DTO", `${dPath}.include.${relName}`, `Included DTO "${inc.dto}" does not exist.`),
+          error("UNKNOWN_DTO", `${dPath}.include.${relName}`, `Included DTO "${inc.dto}" does not exist.`, near(inc.dto, dtos)),
         );
       }
     }
@@ -553,13 +602,29 @@ export function validateApp(spec: AppSpec): ValidationResult {
 
     // Security check: warn if a read DTO exposes secret/writeOnly fields
     if (dtoDef.direction === "read" || dtoDef.direction === "bidirectional") {
+      // A record nested through a hidden reference tells what the reference holds.
+      for (const relName of Object.keys(dtoDef.include ?? {})) {
+        const relation: RelationDef | undefined = sourceEntity.relations?.[relName];
+        if (!relation || relation.kind === "manyToMany") continue;
+        const holder = relation.kind === "belongsTo" ? dtoDef.sourceEntity : relation.target;
+        const reference = spec.entities[holder]?.fields[relation.foreignKey];
+        if (!reference || !isHidden(reference)) continue;
+        diagnostics.push(
+          error(
+            "SECRET_EXPOSED_IN_READ_DTO",
+            `${dPath}.include.${relName}`,
+            `"${relName}" follows "${holder}.${relation.foreignKey}", which is never sent, and whoever sees the records together learns what it holds.`,
+            `Leave "${relName}" out, or guard the reference with fieldAccess instead of making it secret or writeOnly.`,
+          ),
+        );
+      }
       const includedNames = dtoDef.pick
         ? dtoDef.pick
         : Object.keys(sourceEntity.fields).filter((k) => !(dtoDef.omit ?? []).includes(k));
       for (const fName of includedNames) {
         const fDef: FieldDef | undefined = sourceEntity.fields[fName];
         if (!fDef) continue;
-        if (fDef.writeOnly || fDef.privacy === "secret") {
+        if (isHidden(fDef)) {
           diagnostics.push(
             error(
               "SECRET_EXPOSED_IN_READ_DTO",
@@ -577,11 +642,11 @@ export function validateApp(spec: AppSpec): ValidationResult {
   for (const [smName, sm] of Object.entries(stateMachines)) {
     const smPath = `stateMachines.${smName}`;
     if (!entities[sm.entity]) {
-      diagnostics.push(error("UNKNOWN_ENTITY", smPath, `State machine targets unknown entity "${sm.entity}".`));
+      diagnostics.push(error("UNKNOWN_ENTITY", smPath, `State machine targets unknown entity "${sm.entity}".`, near(sm.entity, entities)));
     }
     const stateNames = new Set(sm.states.map((s) => s.name));
     if (!stateNames.has(sm.initial)) {
-      diagnostics.push(error("UNKNOWN_STATE", `${smPath}.initial`, `Initial state "${sm.initial}" is not in states list.`));
+      diagnostics.push(error("UNKNOWN_STATE", `${smPath}.initial`, `Initial state "${sm.initial}" is not in states list.`, near(sm.initial, stateNames)));
     }
 
     const adjacency = new Map<string, string[]>();
@@ -590,18 +655,18 @@ export function validateApp(spec: AppSpec): ValidationResult {
       const fromList = Array.isArray(tr.from) ? tr.from : [tr.from];
       for (const fromState of fromList) {
         if (!stateNames.has(fromState)) {
-          diagnostics.push(error("UNKNOWN_STATE", trPath, `Transition "from" state "${fromState}" does not exist.`));
+          diagnostics.push(error("UNKNOWN_STATE", trPath, `Transition "from" state "${fromState}" does not exist.`, near(fromState, stateNames)));
         }
         const edges = adjacency.get(fromState) ?? [];
         edges.push(tr.to);
         adjacency.set(fromState, edges);
       }
       if (!stateNames.has(tr.to)) {
-        diagnostics.push(error("UNKNOWN_STATE", trPath, `Transition "to" state "${tr.to}" does not exist.`));
+        diagnostics.push(error("UNKNOWN_STATE", trPath, `Transition "to" state "${tr.to}" does not exist.`, near(tr.to, stateNames)));
       }
       checkPermissionRef(tr.permission, `${trPath}.permission`);
       if (tr.inputDto && !dtos[tr.inputDto]) {
-        diagnostics.push(error("UNKNOWN_DTO", `${trPath}.inputDto`, `Unknown inputDto "${tr.inputDto}".`));
+        diagnostics.push(error("UNKNOWN_DTO", `${trPath}.inputDto`, `Unknown inputDto "${tr.inputDto}".`, near(tr.inputDto, dtos)));
       }
       checkSteps(tr.effects, `${trPath}.effects`);
     }
@@ -642,7 +707,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     const pPath = `security.rowPolicies[${i}]`;
     const ent = entities[policy.entity];
     if (!ent) {
-      diagnostics.push(error("UNKNOWN_ENTITY", pPath, `Row policy references unknown entity "${policy.entity}".`));
+      diagnostics.push(error("UNKNOWN_ENTITY", pPath, `Row policy references unknown entity "${policy.entity}".`, near(policy.entity, entities)));
       return;
     }
     const sm = policy.scopeMapping;
@@ -650,7 +715,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
       for (const [k, fName] of Object.entries(sm)) {
         if (fName && !hasField(policy.entity, fName)) {
           diagnostics.push(
-            error("UNKNOWN_FIELD", `${pPath}.scopeMapping.${k}`, `Scope field "${fName}" does not exist on "${policy.entity}".`),
+            error("UNKNOWN_FIELD", `${pPath}.scopeMapping.${k}`, `Scope field "${fName}" does not exist on "${policy.entity}".`, near(fName, fieldNames(policy.entity))),
           );
         }
       }
@@ -687,10 +752,10 @@ export function validateApp(spec: AppSpec): ValidationResult {
       case "query":
         checkAuth(opDef.auth, `${oPath}.auth`);
         if (opDef.entity && !entities[opDef.entity]) {
-          diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Query references unknown entity "${opDef.entity}".`));
+          diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Query references unknown entity "${opDef.entity}".`, near(opDef.entity, entities)));
         }
         if (!dtos[opDef.outputDto]) {
-          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`));
+          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`, near(opDef.outputDto, dtos)));
         }
         if (opDef.params) checkFieldMap(opDef.params, `${oPath}.params`);
         break;
@@ -712,7 +777,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
         if (opDef.entity) {
           const ent = entities[opDef.entity];
           if (!ent) {
-            diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Command references unknown entity "${opDef.entity}".`));
+            diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Command references unknown entity "${opDef.entity}".`, near(opDef.entity, entities)));
           } else if (opDef.optimisticLock && !(ent.traits ?? []).includes("versioned")) {
             diagnostics.push(
               warning(
@@ -724,15 +789,15 @@ export function validateApp(spec: AppSpec): ValidationResult {
           }
         }
         if (opDef.inputDto && !dtos[opDef.inputDto]) {
-          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.inputDto`, `Unknown inputDto "${opDef.inputDto}".`));
+          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.inputDto`, `Unknown inputDto "${opDef.inputDto}".`, near(opDef.inputDto, dtos)));
         }
         if (opDef.outputDto && !dtos[opDef.outputDto]) {
-          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`));
+          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`, near(opDef.outputDto, dtos)));
         }
         if (opDef.params) checkFieldMap(opDef.params, `${oPath}.params`);
         for (const errCode of opDef.errors ?? []) {
           if (!errorsCatalog[errCode]) {
-            diagnostics.push(error("UNKNOWN_ERROR_CODE", `${oPath}.errors`, `Unknown error code "${errCode}".`));
+            diagnostics.push(error("UNKNOWN_ERROR_CODE", `${oPath}.errors`, `Unknown error code "${errCode}".`, near(errCode, errorsCatalog)));
           }
         }
         checkSteps(opDef.steps, `${oPath}.steps`);
@@ -740,10 +805,10 @@ export function validateApp(spec: AppSpec): ValidationResult {
       case "resource": {
         const ent = entities[opDef.entity];
         if (!ent) {
-          diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Resource references unknown entity "${opDef.entity}".`));
+          diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Resource references unknown entity "${opDef.entity}".`, near(opDef.entity, entities)));
         } else if (opDef.defaultSort && !hasField(opDef.entity, opDef.defaultSort.field)) {
           diagnostics.push(
-            error("UNKNOWN_FIELD", `${oPath}.defaultSort`, `defaultSort field "${opDef.defaultSort.field}" does not exist.`),
+            error("UNKNOWN_FIELD", `${oPath}.defaultSort`, `defaultSort field "${opDef.defaultSort.field}" does not exist.`, near(opDef.defaultSort.field, fieldNames(opDef.entity))),
           );
         }
         checkPermissionRef(opDef.readPermission, `${oPath}.readPermission`);
@@ -756,7 +821,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
           ["updateDto", opDef.updateDto],
         ] as const) {
           if (dName && !dtos[dName]) {
-            diagnostics.push(error("UNKNOWN_DTO", `${oPath}.${k}`, `Unknown DTO "${dName}".`));
+            diagnostics.push(error("UNKNOWN_DTO", `${oPath}.${k}`, `Unknown DTO "${dName}".`, near(dName, dtos)));
           }
         }
         checkSteps(opDef.beforeSave, `${oPath}.beforeSave`);
@@ -766,25 +831,25 @@ export function validateApp(spec: AppSpec): ValidationResult {
       case "stream":
         checkAuth(opDef.auth, `${oPath}.auth`);
         if (!dtos[opDef.outputDto]) {
-          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`));
+          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`, near(opDef.outputDto, dtos)));
         }
         break;
       case "upload":
         checkAuth(opDef.auth, `${oPath}.auth`);
         if (opDef.attachToEntity && !entities[opDef.attachToEntity]) {
-          diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Upload targets unknown entity "${opDef.attachToEntity}".`));
+          diagnostics.push(error("UNKNOWN_ENTITY", oPath, `Upload targets unknown entity "${opDef.attachToEntity}".`, near(opDef.attachToEntity, entities)));
         }
         if (!dtos[opDef.outputDto]) {
-          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`));
+          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.outputDto`, `Unknown outputDto "${opDef.outputDto}".`, near(opDef.outputDto, dtos)));
         }
         break;
       case "webhook":
         if (!dtos[opDef.inputDto]) {
-          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.inputDto`, `Unknown inputDto "${opDef.inputDto}".`));
+          diagnostics.push(error("UNKNOWN_DTO", `${oPath}.inputDto`, `Unknown inputDto "${opDef.inputDto}".`, near(opDef.inputDto, dtos)));
         }
         if (opDef.verification.kind === "customHook" && !hooks[opDef.verification.hook]) {
           diagnostics.push(
-            error("UNKNOWN_HOOK", `${oPath}.verification`, `Webhook verification hook "${opDef.verification.hook}" does not exist.`),
+            error("UNKNOWN_HOOK", `${oPath}.verification`, `Webhook verification hook "${opDef.verification.hook}" does not exist.`, near(opDef.verification.hook, hooks)),
           );
         }
         checkSteps(opDef.steps, `${oPath}.steps`);
@@ -803,7 +868,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
   for (const [schedName, sched] of Object.entries(schedules)) {
     const sPath = `async.schedules.${schedName}`;
     if (!jobs[sched.job]) {
-      diagnostics.push(error("UNKNOWN_JOB", sPath, `Schedule references unknown job "${sched.job}".`));
+      diagnostics.push(error("UNKNOWN_JOB", sPath, `Schedule references unknown job "${sched.job}".`, near(sched.job, jobs)));
     }
     if (sched.cron.trim().split(/\s+/).length !== 5) {
       diagnostics.push(error("INVALID_CRON", `${sPath}.cron`, `Cron expression "${sched.cron}" must have 5 fields.`));
@@ -823,14 +888,14 @@ export function validateApp(spec: AppSpec): ValidationResult {
   // 10. UI (Routes, Navigation, Views)
   if (!spec.ui.routes[spec.ui.defaultRoute]) {
     diagnostics.push(
-      error("UNKNOWN_ROUTE", "ui.defaultRoute", `defaultRoute "${spec.ui.defaultRoute}" is not declared in ui.routes.`),
+      error("UNKNOWN_ROUTE", "ui.defaultRoute", `defaultRoute "${spec.ui.defaultRoute}" is not declared in ui.routes.`, near(spec.ui.defaultRoute, spec.ui.routes)),
     );
   }
 
   for (const [routeName, route] of Object.entries(spec.ui.routes)) {
     const rPath = `ui.routes.${routeName}`;
     if (!spec.ui.views[route.view]) {
-      diagnostics.push(error("UNKNOWN_VIEW", rPath, `Route references unknown view "${route.view}".`));
+      diagnostics.push(error("UNKNOWN_VIEW", rPath, `Route references unknown view "${route.view}".`, near(route.view, spec.ui.views)));
     }
     checkPermissionRef(route.permission, `${rPath}.permission`);
     if (route.params) checkFieldMap(route.params, `${rPath}.params`);
@@ -841,11 +906,11 @@ export function validateApp(spec: AppSpec): ValidationResult {
     group.items.forEach((item, iIdx) => {
       const nPath = `ui.navigation[${gIdx}].items[${iIdx}]`;
       if (!spec.ui.routes[item.route]) {
-        diagnostics.push(error("UNKNOWN_ROUTE", nPath, `Navigation item references unknown route "${item.route}".`));
+        diagnostics.push(error("UNKNOWN_ROUTE", nPath, `Navigation item references unknown route "${item.route}".`, near(item.route, spec.ui.routes)));
       }
       checkPermissionRef(item.permission, `${nPath}.permission`);
       if (item.badgeQuery && !operations[item.badgeQuery]) {
-        diagnostics.push(error("UNKNOWN_OPERATION", `${nPath}.badgeQuery`, `Unknown badgeQuery "${item.badgeQuery}".`));
+        diagnostics.push(error("UNKNOWN_OPERATION", `${nPath}.badgeQuery`, `Unknown badgeQuery "${item.badgeQuery}".`, near(item.badgeQuery, operations)));
       }
     });
   });
@@ -855,7 +920,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
     switch (viewDef.kind) {
       case "listView":
         if (!operations[viewDef.source]) {
-          diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.source`, `Unknown operation "${viewDef.source}".`));
+          diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.source`, `Unknown operation "${viewDef.source}".`, near(viewDef.source, operations)));
         }
         checkTrigger(viewDef.primaryAction, `${vPath}.primaryAction`);
         viewDef.rowActions?.forEach((a, i) => checkTrigger(a, `${vPath}.rowActions[${i}]`));
@@ -865,11 +930,11 @@ export function validateApp(spec: AppSpec): ValidationResult {
         break;
       case "detailView":
         if (!operations[viewDef.source]) {
-          diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.source`, `Unknown operation "${viewDef.source}".`));
+          diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.source`, `Unknown operation "${viewDef.source}".`, near(viewDef.source, operations)));
         }
         if (viewDef.stateMachine && !stateMachines[viewDef.stateMachine]) {
           diagnostics.push(
-            error("UNKNOWN_STATE_MACHINE", `${vPath}.stateMachine`, `Unknown state machine "${viewDef.stateMachine}".`),
+            error("UNKNOWN_STATE_MACHINE", `${vPath}.stateMachine`, `Unknown state machine "${viewDef.stateMachine}".`, near(viewDef.stateMachine, stateMachines)),
           );
         }
         viewDef.headerActions?.forEach((a, i) => checkTrigger(a, `${vPath}.headerActions[${i}]`));
@@ -880,12 +945,12 @@ export function validateApp(spec: AppSpec): ValidationResult {
       case "formView":
         if (!operations[viewDef.submitOperation]) {
           diagnostics.push(
-            error("UNKNOWN_OPERATION", `${vPath}.submitOperation`, `Unknown operation "${viewDef.submitOperation}".`),
+            error("UNKNOWN_OPERATION", `${vPath}.submitOperation`, `Unknown operation "${viewDef.submitOperation}".`, near(viewDef.submitOperation, operations)),
           );
         }
         if (viewDef.loadOperation && !operations[viewDef.loadOperation]) {
           diagnostics.push(
-            error("UNKNOWN_OPERATION", `${vPath}.loadOperation`, `Unknown loadOperation "${viewDef.loadOperation}".`),
+            error("UNKNOWN_OPERATION", `${vPath}.loadOperation`, `Unknown loadOperation "${viewDef.loadOperation}".`, near(viewDef.loadOperation, operations)),
           );
         }
         if (viewDef.cancelAction) checkActionTarget(viewDef.cancelAction, `${vPath}.cancelAction`);
@@ -898,6 +963,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
                   "UNKNOWN_OPERATION",
                   `${vPath}.sections[${sIdx}].fields[${fIdx}].lookupOperation`,
                   `Unknown lookupOperation "${fld.lookupOperation}".`,
+                  near(fld.lookupOperation, operations),
                 ),
               );
             }
@@ -906,11 +972,11 @@ export function validateApp(spec: AppSpec): ValidationResult {
         break;
       case "boardView":
         if (!operations[viewDef.source]) {
-          diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.source`, `Unknown operation "${viewDef.source}".`));
+          diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.source`, `Unknown operation "${viewDef.source}".`, near(viewDef.source, operations)));
         }
         if (!stateMachines[viewDef.stateMachine]) {
           diagnostics.push(
-            error("UNKNOWN_STATE_MACHINE", `${vPath}.stateMachine`, `Unknown state machine "${viewDef.stateMachine}".`),
+            error("UNKNOWN_STATE_MACHINE", `${vPath}.stateMachine`, `Unknown state machine "${viewDef.stateMachine}".`, near(viewDef.stateMachine, stateMachines)),
           );
         }
         if (viewDef.onCardClick) checkActionTarget(viewDef.onCardClick, `${vPath}.onCardClick`);
@@ -919,14 +985,14 @@ export function validateApp(spec: AppSpec): ValidationResult {
       case "dashboardView":
         viewDef.widgets.forEach((w, i) => {
           if (!operations[w.source]) {
-            diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.widgets[${i}].source`, `Unknown operation "${w.source}".`));
+            diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.widgets[${i}].source`, `Unknown operation "${w.source}".`, near(w.source, operations)));
           }
         });
         break;
       case "customView":
         for (const [key, opRef] of Object.entries(viewDef.dataSources ?? {})) {
           if (!operations[opRef]) {
-            diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.dataSources.${key}`, `Unknown operation "${opRef}".`));
+            diagnostics.push(error("UNKNOWN_OPERATION", `${vPath}.dataSources.${key}`, `Unknown operation "${opRef}".`, near(opRef, operations)));
           }
         }
         break;
@@ -934,7 +1000,7 @@ export function validateApp(spec: AppSpec): ValidationResult {
   }
 
   // 11. Semantic pass over the resolved model
-  const resolvedDtos = resolveDtos(spec, resolvedEntities);
+  const resolvedDtos = Object.assign(Object.create(null), resolveDtos(spec, resolvedEntities)) as ReturnType<typeof resolveDtos>;
   checkSemantics(spec, resolvedEntities, resolvedDtos, (d) => diagnostics.push(d), usedPermissions);
 
   // 12. Access control and tenancy must be enforceable, not merely well-formed
@@ -943,16 +1009,9 @@ export function validateApp(spec: AppSpec): ValidationResult {
   // 13. Numbers, defaults, patterns and other values that cannot be right
   checkValues(spec, (d) => diagnostics.push(d));
 
-  // A specification written in a layer above reports its problems where the author wrote them.
-  const layer = authoringLayerOf(spec);
-  const reported = layer !== undefined ? [...layer.diagnostics, ...relocateDiagnostics(diagnostics, layer)] : diagnostics;
-  const errors = reported.filter((d) => d.severity === "error");
-  const warnings = reported.filter((d) => d.severity === "warning");
+  // 14. How things are called, and whether every text is there in every language
+  checkStyle(spec, (d) => diagnostics.push(d));
+  checkTranslations(spec, shape.texts, layer, (d) => diagnostics.push(d));
 
-  return {
-    valid: errors.length === 0,
-    diagnostics: reported,
-    errors,
-    warnings,
-  };
+  return result([...(layer?.diagnostics ?? []), ...relocateDiagnostics(diagnostics, layer)]);
 }

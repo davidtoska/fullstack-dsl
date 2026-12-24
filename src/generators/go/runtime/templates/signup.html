@@ -4,6 +4,7 @@
   <p class="lead">{{t "signup.lead"}}</p>
   {{template "errors" .}}
   <form method="post" action="{{.Base}}/signup" class="stack">
+    {{template "field" .F.code}}
     {{template "field" .F.workspace}}
     {{template "field" .F.name}}
     {{template "field" .F.email}}

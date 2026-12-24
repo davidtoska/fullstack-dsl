@@ -50,8 +50,17 @@ export function pluralize(word: string): string {
   return `${word}s`;
 }
 
+/** What a map holds under a name the author wrote. A plain lookup would also find `toString` and `constructor`, which every object has. */
+export function own<T>(map: Readonly<Record<string, T>> | undefined, name: string): T | undefined {
+  return map !== undefined && Object.hasOwn(map, name) ? map[name] : undefined;
+}
+
+/** Whether something can be the path of a page: it starts with one "/", and holds no spaces, "//", "?" or "#". */
+export const isAddress = (path: string): boolean => /^\/(?!\/)[^\s?#]*$/.test(path) && !path.includes("//");
+
 /** Closest candidate by edit distance, used for "did you mean" diagnostics hints. */
 export function closestMatch(needle: string, candidates: Iterable<string>): string | undefined {
+  if (typeof needle !== "string") return undefined;
   let best: string | undefined;
   let bestDistance = Math.max(2, Math.floor(needle.length / 3)) + 1;
   for (const candidate of candidates) {

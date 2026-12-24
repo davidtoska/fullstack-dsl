@@ -10,6 +10,8 @@ import {
   attachAuthoringLayer,
   authoringLayerOf,
   compileToIR,
+  defineCompactApp,
+  defineEnum,
   e,
   expandCompactApp,
   f,
@@ -22,7 +24,7 @@ import {
   type CompactApp,
   type CompactEntity,
   type Diagnostic,
-} from "../src/index.ts";
+} from "../src/toolkit.ts";
 
 /**
  * The compact form.
@@ -30,7 +32,7 @@ import {
  * Three things are checked here. That the helpdesk written in the compact
  * form is the helpdesk written by hand: same tables, same endpoints behind
  * the same permissions, same rules about rows. That each convention of the
- * expansion does what the README says. And that a problem is reported where
+ * expansion does what docs/level-2.md says. And that a problem is reported where
  * the author wrote it, whoever finds it.
  *
  * What the editor catches is in `compact-types.test.ts`; the application
@@ -149,8 +151,6 @@ describe("the helpdesk in the compact form", () => {
     };
     compare(hand.spec.ui.views, compact.spec.ui.views, "views");
     assert.deepEqual(differences, [
-      // The state machine and the permission are named by convention.
-      'views.ticketDetail.stateMachine: "TicketFlow" -> "TicketLifecycle"',
       // A column sorts when its field is sortable, also in a related list.
       "views.customerDetail.sections.1.columns.0.sortable: - -> true",
       "views.customerDetail.sections.1.columns.2.sortable: - -> true",
@@ -158,12 +158,14 @@ describe("the helpdesk in the compact form", () => {
       'views.teamList.primaryAction.permission: "team.manage" -> "team.write"',
       // A list can be searched when the entity has searchable fields.
       "views.teamList.searchable: - -> true",
+      // The state machine and the permission are named by convention.
+      'views.ticketDetail.stateMachine: "TicketFlow" -> "TicketLifecycle"',
     ]);
   });
 
-  it("is built by the Go target without anything left out", () => {
+  it("is built by the Go target with nothing left out but the way to its second plan", () => {
     const bundle = runGenerators(compact, [{ generator: goGenerator }]);
-    assert.deepEqual(bundle.diagnostics, []);
+    assert.deepEqual(bundle.diagnostics.map((d) => [d.severity, d.code, d.path]), [["info", "GO_PLAN_NOT_SUPPORTED", "tenancy.plans[1]"]]);
     const names = (ir: AppIR): string[] => goGenerator.generate(ir).files.map((file) => file.path).sort();
     assert.deepEqual(names(compact), names(hand));
   });
@@ -408,6 +410,31 @@ describe("what the compact form writes out", () => {
     assert.equal(spec.entities["Customer"]?.stateField, "stage");
     assert.deepEqual(Object.keys(spec.enums ?? {}), ["Stage"]);
     assert.deepEqual(validateApp(spec).errors, []);
+  });
+
+  it("lets nobody write the state itself, also when the field is the author's own", () => {
+    const Stage = defineEnum([{ value: "lead", label: "Lead" }, { value: "won", label: "Won" }]);
+    // Neither readOnly nor a default: both follow from the lifecycle.
+    for (const options of [{ required: true }, { required: true, default: "lead" }] as const) {
+      const spec = expand(
+        crm((app) => {
+          app.enums = { Stage };
+          app.entities = {
+            ...app.entities,
+            Customer: {
+              ...Customer,
+              fields: { ...Customer.fields, stage: f.enum("Stage", options) },
+              lifecycle: { field: "stage", initial: "lead", states: { lead: { label: "Lead" }, won: { label: "Won" } }, transitions: { win: { label: "Win", from: "lead", to: "won" } } },
+            },
+          };
+        }),
+      );
+      const { resolved } = compile(spec);
+      const written = resolved.dtos["CustomerWrite"]?.fields.map((field) => field.name) ?? [];
+      assert.ok(written.includes("name") && !written.includes("stage"), written.join());
+      const def = resolved.entities["Customer"]?.fields.find((field) => field.name === "stage")?.def;
+      assert.deepEqual([def?.readOnly, def?.default], [true, "lead"]);
+    }
   });
 
   it("follows the traits: versions, archiving, history", () => {
@@ -883,4 +910,31 @@ describe("a problem in a compact specification", () => {
     assert.ok(diagnostics.some((d) => d.severity === "error"));
     for (const diagnostic of diagnostics) assert.equal(diagnostic.expandedPath, undefined);
   });
+});
+
+it("a related list does not tell what a secret reference holds", () => {
+  const { diagnostics } = validateApp(defineCompactApp({
+    app: { id: "cases", name: "Cases", version: "0.1.0" },
+    tenancy: "single",
+    roles: { admin: { label: "Administrator", admin: true } },
+    entities: {
+      Informer: {
+        label: "Informer",
+        pluralLabel: "Informers",
+        access: { read: true, write: true },
+        fields: { name: f.string({ label: "Name", maxLength: 80, required: true }) },
+        relations: { cases: { kind: "hasMany", target: "Case", foreignKey: "informerId" } },
+        related: [{ relation: "cases", columns: ["title"] }],
+        screens: "auto",
+      },
+      Case: {
+        label: "Case",
+        pluralLabel: "Cases",
+        access: { read: true, write: true },
+        fields: { title: f.string({ label: "Title", maxLength: 80, required: true }), informerId: f.ref("Informer", { label: "Informer", privacy: "secret" }) },
+        screens: "auto",
+      },
+    },
+  }));
+  assert.deepEqual(diagnostics.filter((d) => d.severity === "error").map((d) => [d.code, d.path]), [["SECRET_EXPOSED_IN_READ_DTO", "entities.Informer.related[0]"]]);
 });

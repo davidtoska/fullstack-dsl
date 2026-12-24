@@ -13,49 +13,46 @@
 
 import type { MoneyValue } from "./types.ts";
 
-export type ContextKey =
-  | "actor.id"
-  | "actor.tenantId"
-  | "actor.teamId"
-  | "actor.departmentId"
-  | "actor.isAuthenticated"
-  | "actor.isTenantAdmin"
-  | "now"
-  | "today"
-  | "locale";
+export const CONTEXT_KEYS = ["actor.id", "actor.tenantId", "actor.teamId", "actor.departmentId", "actor.isAuthenticated", "actor.isTenantAdmin", "now", "today", "locale"] as const;
+export type ContextKey = (typeof CONTEXT_KEYS)[number];
 
-export type UnaryOp =
-  | "not"
-  | "neg"
-  | "isNull"
-  | "isNotNull"
-  | "length"
-  | "lower"
-  | "upper"
-  | "trim"
-  | "abs"
-  | "moneyAmount"
-  | "moneyCurrency";
+export const UNARY_OPS = [
+  "not",
+  "neg",
+  "isNull",
+  "isNotNull",
+  "length",
+  "lower",
+  "upper",
+  "trim",
+  "abs",
+  "moneyAmount",
+  "moneyCurrency",
+] as const;
+export type UnaryOp = (typeof UNARY_OPS)[number];
 
-export type BinaryOp =
-  | "eq"
-  | "neq"
-  | "lt"
-  | "lte"
-  | "gt"
-  | "gte"
-  | "add"
-  | "sub"
-  | "mul"
-  | "div"
-  | "mod"
-  | "contains"
-  | "startsWith"
-  | "endsWith"
-  | "matches"
-  | "in";
+export const BINARY_OPS = [
+  "eq",
+  "neq",
+  "lt",
+  "lte",
+  "gt",
+  "gte",
+  "add",
+  "sub",
+  "mul",
+  "div",
+  "mod",
+  "contains",
+  "startsWith",
+  "endsWith",
+  "matches",
+  "in",
+] as const;
+export type BinaryOp = (typeof BINARY_OPS)[number];
 
-export type AggregateOp = "count" | "sum" | "min" | "max" | "exists" | "all";
+export const AGGREGATE_OPS = ["count", "sum", "min", "max", "exists", "all"] as const;
+export type AggregateOp = (typeof AGGREGATE_OPS)[number];
 
 export interface LiteralExpr<T = unknown> {
   readonly kind: "literal";
@@ -165,6 +162,13 @@ export type Expr<T = unknown> =
 export type Comparable = string | number;
 
 /**
+ * What can be put in order. A field reference does not know the type of its
+ * field, so it is taken as it is; the validator, which does know, reports a
+ * comparison that makes no sense.
+ */
+type Ordered = Expr<Comparable> | FieldRefExpr<unknown>;
+
+/**
  * Ergonomic typed Expression builders (`e.*`).
  */
 export const e = {
@@ -235,16 +239,16 @@ export const e = {
   neq<T>(left: Expr<T>, right: Expr<T>): BinaryExpr<boolean> {
     return { kind: "binary", op: "neq", left, right };
   },
-  lt<T extends Comparable>(left: Expr<T>, right: Expr<T>): BinaryExpr<boolean> {
+  lt(left: Ordered, right: Ordered): BinaryExpr<boolean> {
     return { kind: "binary", op: "lt", left, right };
   },
-  lte<T extends Comparable>(left: Expr<T>, right: Expr<T>): BinaryExpr<boolean> {
+  lte(left: Ordered, right: Ordered): BinaryExpr<boolean> {
     return { kind: "binary", op: "lte", left, right };
   },
-  gt<T extends Comparable>(left: Expr<T>, right: Expr<T>): BinaryExpr<boolean> {
+  gt(left: Ordered, right: Ordered): BinaryExpr<boolean> {
     return { kind: "binary", op: "gt", left, right };
   },
-  gte<T extends Comparable>(left: Expr<T>, right: Expr<T>): BinaryExpr<boolean> {
+  gte(left: Ordered, right: Ordered): BinaryExpr<boolean> {
     return { kind: "binary", op: "gte", left, right };
   },
   inList<T>(item: Expr<T>, items: Expr<readonly T[]>): BinaryExpr<boolean> {

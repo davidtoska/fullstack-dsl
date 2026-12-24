@@ -166,7 +166,8 @@ export type Fit =
 
 const DECIMAL = /^-?\d+(\.\d+)?$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const ISO_TIME = /^\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+/** A time of day, to the second: what a form and the API take. */
+export const CLOCK = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 
 const quoteAll = (values: readonly string[]): string => values.map((value) => `"${value}"`).join(", ");
 
@@ -186,13 +187,19 @@ export function enumMembership(ctx: TypeContext, enumName: string, literals: rea
   };
 }
 
+/** Whether a text names a day the calendar has. `Date.parse` alone takes the 31st of February for the 3rd of March. */
+export function isDay(text: string): boolean {
+  const day = ISO_DATE.test(text) ? new Date(`${text}T00:00:00Z`) : undefined;
+  return day !== undefined && !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === text;
+}
+
 function temporalLiteral(kind: "date" | "datetime" | "time", literal: string): Fit {
   const valid =
     kind === "date"
-      ? ISO_DATE.test(literal) && !Number.isNaN(Date.parse(literal))
+      ? isDay(literal)
       : kind === "time"
-        ? ISO_TIME.test(literal)
-        : /^\d{4}-\d{2}-\d{2}/.test(literal) && !Number.isNaN(Date.parse(literal));
+        ? CLOCK.test(literal)
+        : isDay(literal.slice(0, 10)) && !Number.isNaN(Date.parse(literal));
   if (valid) return { ok: true, type: { kind } };
   const shape = kind === "date" ? "a date (YYYY-MM-DD)" : kind === "time" ? "a time of day (HH:MM or HH:MM:SS)" : "a date and time (ISO 8601)";
   return { ok: false, problem: { code: "EXPR_INVALID_LITERAL", message: `${JSON.stringify(literal)} is not ${shape}.` } };

@@ -11,12 +11,13 @@
 <header class="topbar">
   <a class="brand" href="{{.Base}}/">{{.App.Name}}</a>
   <nav class="nav" aria-label="{{t "nav.main"}}">
-    {{range .Nav}}{{range .Items}}<a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}{{end}}
+    {{range .Nav}}{{if .Label}}<span class="group" role="group" aria-label="{{.Label}}"><span class="label" aria-hidden="true">{{.Label}}</span>{{end}}{{range .Items}}<a href="{{.Href}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}{{if .Label}}</span>{{end}}{{end}}
   </nav>
   <div class="account">
     <span class="who"><strong>{{.Actor.Name}}</strong><small>{{.Actor.TenantName}}{{range .Actor.RoleLabels}} · {{.}}{{end}}</small></span>
     {{range .Clients}}<a href="{{.Href}}">{{.Label}}</a>{{end}}
     {{if .Members}}<a href="{{.Base}}/settings/members">{{t "members.title"}}</a>{{end}}
+    {{if not .Barred}}<a href="{{.Base}}/settings/account">{{t "account.title"}}</a>{{end}}
     <form method="post" action="{{.Base}}/logout"><button class="link">{{t "account.signOut"}}</button></form>
   </div>
 </header>
@@ -45,9 +46,9 @@
   {{if eq .Widget "checkbox"}}
   <label class="check"><input type="checkbox" name="{{.Name}}" value="1"{{if .Checked}} checked{{end}}{{if .Disabled}} disabled{{end}}> <span>{{.Label}}</span></label>
   {{else}}
-  <label for="f-{{.Name}}">{{.Label}}{{if not .Required}} <small>{{t "form.optional"}}</small>{{end}}</label>
+  <label for="f-{{.Name}}">{{.Label}}{{if not .Required}} <small>{{t "form.optional"}}</small>{{end}}{{if .Zone}} <small>({{.Zone}})</small>{{end}}</label>
   {{if eq .Widget "textarea"}}
-  <textarea id="f-{{.Name}}" name="{{.Name}}" rows="5"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .MinLength}} minlength="{{.MinLength}}"{{end}}{{if .Disabled}} disabled{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>{{.Value}}</textarea>
+  <textarea id="f-{{.Name}}" name="{{.Name}}" rows="5"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .MinLength}} minlength="{{.MinLength}}"{{end}}{{if .Disabled}} disabled{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>{{"\n"}}{{/* the browser drops this one, and not one of the text's own */}}{{.Value}}</textarea>
   {{else if eq .Widget "select"}}
   <select id="f-{{.Name}}" name="{{.Name}}"{{if .Required}} required{{end}}{{if .Disabled}} disabled{{end}}>
     {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
@@ -63,9 +64,10 @@
     {{else}}<span class="unit">{{.Currency}}</span><input type="hidden" name="{{.Name}}.currency" value="{{.Currency}}">{{end}}
   </div>
   {{else}}
-  <input id="f-{{.Name}}" type="{{.Type}}" name="{{.Name}}" value="{{.Value}}"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .MinLength}} minlength="{{.MinLength}}"{{end}}{{if .Min}} min="{{.Min}}"{{end}}{{if .Max}} max="{{.Max}}"{{end}}{{if .Step}} step="{{.Step}}"{{end}}{{if .Disabled}} disabled{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}>
+  {{if .Unit}}<div class="measured">{{end}}<input id="f-{{.Name}}" type="{{.Type}}" name="{{.Name}}" value="{{.Value}}"{{if .Required}} required{{end}}{{if .MaxLength}} maxlength="{{.MaxLength}}"{{end}}{{if .MinLength}} minlength="{{.MinLength}}"{{end}}{{if .Min}} min="{{.Min}}"{{end}}{{if .Max}} max="{{.Max}}"{{end}}{{if .Step}} step="{{.Step}}"{{end}}{{if .Disabled}} disabled{{end}}{{if .Placeholder}} placeholder="{{.Placeholder}}"{{end}}{{if .Autocomplete}} autocomplete="{{.Autocomplete}}"{{end}}{{if .Unit}} aria-describedby="u-{{.Name}}"{{end}}>{{if .Unit}}<span class="unit" id="u-{{.Name}}">{{.Unit}}</span></div>{{end}}
   {{end}}
   {{end}}
+  {{if .Note}}<p class="hint">{{.Note}}</p>{{end}}
   {{if .Hint}}<p class="hint">{{.Hint}}</p>{{end}}
   {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
 </div>
@@ -86,9 +88,10 @@
 <form class="toolbar" method="get">
   {{range .Keep}}<input type="hidden" name="{{.Label}}" value="{{.Value}}">{{end}}
   {{if .Archived}}<input type="hidden" name="archived" value="1">{{end}}
-  {{if .Search}}<input type="search" name="q" value="{{.Query}}" placeholder="{{t "list.search"}}" aria-label="{{t "list.search"}}">{{end}}
+  {{if .Search}}<input type="search" name="q" maxlength="{{.QueryMax}}" value="{{.Query}}" placeholder="{{t "list.search"}}" aria-label="{{t "list.search"}}">{{end}}
   {{range .Filters}}<label class="filter"><span>{{.Label}}</span>
-    <select name="{{.Name}}">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <select name="{{.Name}}">{{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{if .Note}}
+    <small>{{.Note}}</small>{{end}}
   </label>{{end}}
   {{if or .Search .Filters}}<button class="btn">{{t "list.apply"}}</button>{{end}}
   {{if .Filtered}}<a href="{{.ClearHref}}">{{t "list.clear"}}</a>{{end}}

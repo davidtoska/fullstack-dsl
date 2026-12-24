@@ -41,6 +41,13 @@ export type EnumValue<TEnum extends string = string> = string & { readonly __enu
 // Serializable Type Descriptors
 // ---------------------------------------------------------------------------
 
+// The closed sets are written as values, and the types derived from them, so that
+// they can be checked in a specification no type checker has seen.
+export const STRING_FORMATS = ["plain", "email", "url", "phone", "slug", "uuid", "countryCode", "currencyCode"] as const;
+export const DURATION_UNITS = ["ms", "seconds", "minutes", "hours", "days"] as const;
+export const DELETE_BEHAVIORS = ["restrict", "cascade", "setNull"] as const;
+export type DeleteBehavior = (typeof DELETE_BEHAVIORS)[number];
+
 export interface StringType {
   readonly kind: "string";
   readonly minLength?: number;
@@ -51,9 +58,10 @@ export interface StringType {
    * Values that differ only in letter case are the same value: to a unique
    * constraint, to a lookup and to sorting. The value is stored as written.
    * An e-mail address is compared this way unless it says otherwise.
+   * SQLite folds only a-z: "ÅSE" and "åse" stay two values there.
    */
   readonly caseInsensitive?: boolean;
-  readonly format?: "plain" | "email" | "url" | "phone" | "slug" | "uuid" | "countryCode" | "currencyCode";
+  readonly format?: (typeof STRING_FORMATS)[number];
 }
 
 export interface TextType {
@@ -105,7 +113,7 @@ export interface TimeType {
 
 export interface DurationType {
   readonly kind: "duration";
-  readonly unit: "ms" | "seconds" | "minutes" | "hours" | "days";
+  readonly unit: (typeof DURATION_UNITS)[number];
   readonly min?: number;
   readonly max?: number;
 }
@@ -129,7 +137,7 @@ export interface EnumType<TName extends string = string> {
 export interface RefType<TEntity extends string = string> {
   readonly kind: "ref";
   readonly entity: TEntity;
-  readonly onDelete?: "restrict" | "cascade" | "setNull";
+  readonly onDelete?: DeleteBehavior;
 }
 
 export interface StructType<TName extends string = string> {
@@ -218,7 +226,8 @@ export type InferType<T extends TypeDescriptor> =
 // Named Enum & Struct Definitions
 // ---------------------------------------------------------------------------
 
-export type SemanticTone = "neutral" | "info" | "success" | "warning" | "danger";
+export const SEMANTIC_TONES = ["neutral", "info", "success", "warning", "danger"] as const;
+export type SemanticTone = (typeof SEMANTIC_TONES)[number];
 
 export interface EnumOptionDef<TValue extends string = string> {
   readonly value: TValue;
@@ -244,7 +253,8 @@ export interface StructDef<TFields extends FieldMap = FieldMap> {
 // Field Definitions (used on Entities, Structs, DTOs, and Inputs)
 // ---------------------------------------------------------------------------
 
-export type PrivacyClassification = "public" | "internal" | "pii" | "sensitive" | "secret";
+export const PRIVACY_LEVELS = ["public", "internal", "pii", "sensitive", "secret"] as const;
+export type PrivacyClassification = (typeof PRIVACY_LEVELS)[number];
 
 export interface FieldMetadata {
   readonly label?: LocalizedText;
@@ -289,6 +299,9 @@ export interface FieldDef<
 }
 
 export type FieldMap = Readonly<Record<string, FieldDef>>;
+
+/** Whether the value can be set and is never read back, whoever asks. */
+export const isHidden = (def: FieldDef): boolean => def.writeOnly === true || def.privacy === "secret";
 
 export type InferFieldValue<F extends FieldDef> =
   F extends FieldDef<infer TType, infer TNullable, infer TRequired>
@@ -471,6 +484,24 @@ export const f = {
     });
     return field(type, meta as FieldOpts<TN, TR>);
   },
+  phone<const TN extends boolean = false, const TR extends boolean = false>(
+    opts?: Omit<StringType, "kind" | "format"> & FieldOpts<TN, TR>,
+  ): FieldDef<StringType, TN, TR> {
+    const { minLength, maxLength, pattern, trim, caseInsensitive, ...meta } = opts ?? {};
+    const type = t.phone({
+      ...(minLength !== undefined ? { minLength } : {}),
+      ...(maxLength !== undefined ? { maxLength } : {}),
+      ...(pattern !== undefined ? { pattern } : {}),
+      ...(trim !== undefined ? { trim } : {}),
+      ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
+    });
+    return field(type, { privacy: "pii", ...meta } as FieldOpts<TN, TR>);
+  },
+  uuid<const TN extends boolean = false, const TR extends boolean = false>(
+    opts?: FieldOpts<TN, TR>,
+  ): FieldDef<StringType, TN, TR> {
+    return field(t.uuid(), opts);
+  },
   text<const TN extends boolean = false, const TR extends boolean = false>(
     opts?: Omit<TextType, "kind"> & FieldOpts<TN, TR>,
   ): FieldDef<TextType, TN, TR> {
@@ -498,7 +529,8 @@ export const f = {
   decimal<const TN extends boolean = false, const TR extends boolean = false>(
     opts: Omit<DecimalType, "kind"> & FieldOpts<TN, TR>,
   ): FieldDef<DecimalType, TN, TR> {
-    const { precision, scale, min, max, ...meta } = opts;
+    // Without options this is reported when the specification is checked, together with everything else.
+    const { precision, scale, min, max, ...meta } = opts ?? {};
     const type: DecimalType = {
       kind: "decimal",
       precision,
@@ -506,6 +538,13 @@ export const f = {
       ...(min !== undefined ? { min } : {}),
       ...(max !== undefined ? { max } : {}),
     };
+    return field(type, meta as FieldOpts<TN, TR>);
+  },
+  float<const TN extends boolean = false, const TR extends boolean = false>(
+    opts?: Omit<FloatType, "kind"> & FieldOpts<TN, TR>,
+  ): FieldDef<FloatType, TN, TR> {
+    const { min, max, ...meta } = opts ?? {};
+    const type = t.float({ ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) });
     return field(type, meta as FieldOpts<TN, TR>);
   },
   bool<const TN extends boolean = false, const TR extends boolean = false>(
@@ -529,6 +568,18 @@ export const f = {
   ): FieldDef<DateTimeType, TN, TR> {
     const { timezoneAware, ...meta } = opts ?? {};
     const type = t.datetime(timezoneAware !== undefined ? { timezoneAware } : {});
+    return field(type, meta as FieldOpts<TN, TR>);
+  },
+  time<const TN extends boolean = false, const TR extends boolean = false>(
+    opts?: FieldOpts<TN, TR>,
+  ): FieldDef<TimeType, TN, TR> {
+    return field(t.time(), opts);
+  },
+  duration<const TN extends boolean = false, const TR extends boolean = false>(
+    opts: Omit<DurationType, "kind"> & FieldOpts<TN, TR>,
+  ): FieldDef<DurationType, TN, TR> {
+    const { unit, min, max, ...meta } = opts ?? {};
+    const type = t.duration({ unit, ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) });
     return field(type, meta as FieldOpts<TN, TR>);
   },
   money<const TN extends boolean = false, const TR extends boolean = false>(
@@ -577,6 +628,14 @@ export const f = {
     });
     return field(type, meta as FieldOpts<TN, TR>);
   },
+  map<const TValue extends TypeDescriptor, const TN extends boolean = false, const TR extends boolean = false>(
+    value: TValue,
+    opts?: Omit<MapType<TValue>, "kind" | "value"> & FieldOpts<TN, TR>,
+  ): FieldDef<MapType<TValue>, TN, TR> {
+    const { maxEntries, ...meta } = opts ?? {};
+    const type = t.map(value, maxEntries !== undefined ? { maxEntries } : {});
+    return field(type, meta as FieldOpts<TN, TR>);
+  },
   file<const TN extends boolean = false, const TR extends boolean = false>(
     opts?: Omit<FileType, "kind"> & FieldOpts<TN, TR>,
   ): FieldDef<FileType, TN, TR> {
@@ -592,6 +651,13 @@ export const f = {
   ): FieldDef<JsonType, TN, TR> {
     const { maxBytes, ...meta } = opts ?? {};
     const type = t.json(maxBytes !== undefined ? { maxBytes } : {});
+    return field(type, meta as FieldOpts<TN, TR>);
+  },
+  bytes<const TN extends boolean = false, const TR extends boolean = false>(
+    opts?: Omit<BytesType, "kind"> & FieldOpts<TN, TR>,
+  ): FieldDef<BytesType, TN, TR> {
+    const { maxBytes, ...meta } = opts ?? {};
+    const type = t.bytes(maxBytes !== undefined ? { maxBytes } : {});
     return field(type, meta as FieldOpts<TN, TR>);
   },
 } as const;

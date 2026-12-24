@@ -1,4 +1,4 @@
-import { info, warning, type Diagnostic } from "../../core/diagnostics.ts";
+import { error, info, warning, type Diagnostic } from "../../core/diagnostics.ts";
 import type { BinaryExpr, BinaryOp, Expr, FieldRefExpr, LiteralExpr, UnaryExpr, UnaryOp } from "../../core/expr.ts";
 import { pluralize, snakeCase } from "../../core/naming.ts";
 import type { FieldDef, TypeDescriptor } from "../../core/types.ts";
@@ -78,6 +78,8 @@ export interface ForeignKey {
   readonly refColumns: readonly string[];
   /** `noAction` only checks that the parent exists; it is used for tenant guards, which never act on delete. */
   readonly onDelete: "restrict" | "cascade" | "setNull" | "noAction";
+  /** With `setNull` on a key of several columns: the only one of them that is cleared. The others say whose row it is. */
+  readonly cleared?: string;
 }
 
 export interface FullTextIndex {
@@ -96,8 +98,10 @@ export interface Table {
   readonly indexes: readonly Index[];
   readonly foreignKeys: readonly ForeignKey[];
   readonly fullText: readonly FullTextIndex[];
-  /** Rows may be inserted but never updated. */
+  /** Rows may be inserted, but never updated, replaced or deleted. */
   readonly appendOnly?: boolean;
+  /** Append-only tables: rows whose `column` lies more than `days` back may be deleted after all. */
+  readonly retention?: { readonly column: string; readonly days: number };
 }
 
 export interface RelationalSchema {
@@ -132,6 +136,63 @@ const un = <T>(op: UnaryOp, operand: Expr<unknown>): UnaryExpr<T> => ({ kind: "u
 
 class NotEnforceable extends Error {}
 
+/** `"5"` as `"5.00"` for scale 2: decimals kept as text are only equal when they are written alike. */
+export function decimalText(value: string, scale: number): string {
+  const match = /^(-?)0*(\d+?)(?:\.(\d+))?$/.exec(value);
+  const fraction = (match?.[3] ?? "").replace(/0+$/, "");
+  if (match === null || fraction.length > scale) return value;
+  return `${match[1] ?? ""}${match[2] ?? "0"}${scale > 0 ? `.${fraction.padEnd(scale, "0")}` : ""}`;
+}
+
+/** `"12:30:00"` as `"12:30"`: a time of day is stored in one form, with seconds only when there are any. */
+export const timeText = (value: string): string => value.replace(/^(\d\d:\d\d):00$/, "$1");
+
+/** `"2026-05-01T12:00+02:00"` as `"2026-05-01T10:00:00.000Z"`, the one form a moment is stored in. Without an offset it is in UTC. */
+export function momentText(value: string): string {
+  const moment = new Date(/T.*(Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}Z`);
+  return Number.isNaN(moment.getTime()) ? value : moment.toISOString();
+}
+
+/**
+ * A comparison with its written-out moments in the form they are stored in.
+ * They are compared as text, where "12:00:00Z" is not "12:00:00.000Z".
+ * `kindOf` tells whether a field holds a moment or a time of day.
+ */
+export function withStoredMoments(expr: Expr<unknown>, kindOf: (field: FieldRefExpr<unknown>) => string | undefined): Expr<unknown> {
+  if (expr.kind !== "binary" || !["eq", "neq", "lt", "lte", "gt", "gte", "in"].includes(expr.op)) return expr;
+  const kind = (x: Expr<unknown>): string | undefined => {
+    switch (x.kind) {
+      case "field":
+        return kindOf(x);
+      case "context":
+        return x.key === "now" ? "datetime" : undefined;
+      case "if":
+        return kind(x.then) ?? kind(x.else);
+      case "coalesce":
+        return x.values.map(kind).find((found) => found !== undefined);
+      default:
+        return undefined;
+    }
+  };
+  const found = kind(expr.left) ?? kind(expr.right);
+  const text = found === "datetime" ? momentText : found === "time" ? timeText : undefined;
+  if (text === undefined) return expr;
+  const one = (value: unknown): unknown => (typeof value === "string" ? text(value) : value);
+  const stored = (x: Expr<unknown>): Expr<unknown> => {
+    switch (x.kind) {
+      case "literal":
+        return { ...x, value: Array.isArray(x.value) ? x.value.map(one) : one(x.value) };
+      case "if":
+        return { ...x, then: stored(x.then), else: stored(x.else) };
+      case "coalesce":
+        return { ...x, values: x.values.map(stored) };
+      default:
+        return x;
+    }
+  };
+  return { ...expr, left: stored(expr.left), right: stored(expr.right) };
+}
+
 const STRUCTURED_KINDS: readonly TypeDescriptor["kind"][] = ["struct", "list", "map", "json", "file"];
 
 /** SQLite has no limit, but names this short stay portable to engines that do (PostgreSQL keeps 63 bytes). */
@@ -146,6 +207,12 @@ function fnv1a(text: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+/** Names a column cannot have: `rowid` is how full-text indexes find a row, and `rank` is a part of the index itself. */
+const RESERVED_COLUMNS = ["rowid"];
+const RESERVED_FTS_COLUMNS = ["rank"];
+/** Tables a full-text index keeps its data in. */
+const FTS_SHADOWS = ["data", "idx", "content", "docsize", "config"];
+
 /** Keeps identifiers within engine limits while staying unique and deterministic. */
 export function identifier(name: string): string {
   return name.length <= MAX_IDENTIFIER ? name : `${name.slice(0, MAX_IDENTIFIER - 9)}_${fnv1a(name)}`;
@@ -158,10 +225,13 @@ export function identifier(name: string): string {
 export interface SchemaBuild {
   readonly schema: RelationalSchema;
   readonly diagnostics: readonly Diagnostic[];
+  /** `table.constraint` or `table.index` -> the place in the specification that asked for it. */
+  readonly origins: ReadonlyMap<string, string>;
 }
 
 export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): SchemaBuild {
   const diagnostics: Diagnostic[] = [];
+  const origins = new Map<string, string>();
   const { spec, resolved } = ir;
   const sharedSchema = spec.security.tenancy.mode === "sharedSchema";
   const systemPrefix = options.systemTablePrefix ?? "sys_";
@@ -172,6 +242,12 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
   /** Tenants share tables only in `sharedSchema` mode; then every tenant-scoped table carries `tenant_id`. */
   const isTenantTable = (entity: ResolvedEntity | undefined): boolean =>
     sharedSchema && entity !== undefined && entity.fields.some((f) => f.origin === "tenantScoped");
+
+  /** A key people choose is theirs within the tenant: another tenant may use the same, and is not told that it is taken. */
+  const hasKeyPerTenant = (entity: ResolvedEntity | undefined): boolean => {
+    const kind = entity !== undefined ? spec.entities[entity.name]?.primaryKey?.kind : undefined;
+    return isTenantTable(entity) && (kind === "natural" || kind === "composite");
+  };
 
   // Tables that tenant-scoped records point at need (tenant_id, key) to be a key of its own,
   // so a reference can be tied to the tenant as well as to the row.
@@ -237,6 +313,9 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
   const scalarDefault = (def: FieldDef): ColumnDefault | undefined => {
     const value = def.default;
     if (value === undefined || value === null) return undefined;
+    if (def.type.kind === "decimal" && typeof value === "string") return { kind: "value", value: decimalText(value, def.type.scale) };
+    if (def.type.kind === "time" && typeof value === "string") return { kind: "value", value: timeText(value) };
+    if (def.type.kind === "datetime" && typeof value === "string") return { kind: "value", value: momentText(value) };
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
       return { kind: "value", value };
     }
@@ -307,6 +386,44 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
 
   // -- Entity tables --------------------------------------------------------
 
+  /** Whether the database can keep the values of a field apart. Says so when it cannot: a constraint that was asked for is never just left out. */
+  const canBeUnique = (entity: ResolvedEntity, f: ResolvedField, path: string): boolean => {
+    const { kind } = f.def.type;
+    // In a single-tenant application the tenant is no column, and there is nothing to keep apart.
+    if (f.origin === "tenantScoped") return true;
+    const why = !isStored(f)
+      ? "it is computed, and has no column"
+      : kind === "money"
+        ? "an amount and its currency are two columns"
+        : STRUCTURED_KINDS.includes(kind)
+          ? `a ${kind} value is stored as JSON text, where the same content can be written in several ways`
+          : undefined;
+    if (why === undefined) return true;
+    diagnostics.push(
+      error("UNIQUE_NOT_SUPPORTED", path, `"${entity.name}.${f.name}" cannot be unique: ${why}.`, "Make a plain field unique instead, such as a string holding what identifies the record."),
+    );
+    return false;
+  };
+
+  /** Different field names can give the same column name, and some names belong to the database. */
+  const checkColumnNames = (entity: ResolvedEntity, columns: readonly Column[]): void => {
+    const owners = new Map<string, string>();
+    const reported = new Set<string>();
+    for (const { name, field = "" } of columns) {
+      const owner = owners.get(name);
+      owners.set(name, owner ?? field);
+      if (reported.has(field)) continue;
+      const path = `entities.${entity.name}.fields.${field}`;
+      if (owner !== undefined) {
+        reported.add(field);
+        diagnostics.push(error("SQL_COLUMN_NAME_COLLISION", path, `Fields "${owner}" and "${field}" of "${entity.name}" would both be stored in the column "${name}".`, "Rename one of them. Letter case and anything but a-z and 0-9 is lost in a column name, and a money field takes two: _minor and _currency."));
+      } else if (snakeCase(field) === "" || RESERVED_COLUMNS.includes(name)) {
+        reported.add(field);
+        diagnostics.push(error("SQL_RESERVED_NAME", path, `Field "${field}" of "${entity.name}" cannot name a column: ${snakeCase(field) === "" ? "nothing is left of it when anything but a-z and 0-9 is taken out" : `"${name}" is what SQLite calls the number of a row`}.`, "Rename the field. Its label can say anything."));
+      }
+    }
+  };
+
   const buildEntityTable = (entity: ResolvedEntity): Table => {
     const def = spec.entities[entity.name];
     const table = tableName(entity.name);
@@ -323,8 +440,12 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
       usedNames.add(candidate);
       return candidate;
     };
+    /** What is being read from the specification, for whoever has something to say about the result. */
+    let origin = `entities.${entity.name}`;
     const check = (suffix: string, expr: Expr<boolean>): void => {
-      checks.push({ name: unique(`ck_${table}_${suffix}`), expr });
+      const name = unique(`ck_${table}_${suffix}`);
+      origins.set(`${table}.${name}`, origin);
+      checks.push({ name, expr });
     };
     const range = (column: string, min: unknown, max: unknown): void => {
       if (min !== undefined) check(`${column}_min`, bin("gte", col(column), lit(min)));
@@ -333,6 +454,7 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
 
     for (const resolvedField of entity.fields) {
       if (!isStored(resolvedField)) continue;
+      origin = `entities.${entity.name}.fields.${resolvedField.name}`;
       const fieldDef = resolvedField.def;
       const type = fieldDef.type;
       const name = snakeCase(resolvedField.name);
@@ -413,10 +535,21 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
             // database itself refuses a reference into another tenant's rows.
             const guarded = { columns: ["tenant_id", name], refTable, refColumns: ["tenant_id", refColumn] };
             const sameTenant = tenantScoped && isTenantTable(target);
-            if (!sameTenant) {
+            if (!sameTenant && hasKeyPerTenant(target)) {
+              diagnostics.push(
+                error(
+                  "SQL_KEY_NOT_SHARED",
+                  origin,
+                  `"${entity.name}.${resolvedField.name}" refers to "${target.name}", whose key is chosen within each tenant, but "${entity.name}" belongs to all of them: the same key can stand for several records.`,
+                  `Give "${target.name}" the default key, or make "${entity.name}" tenant-scoped.`,
+                ),
+              );
+            } else if (!sameTenant) {
               foreignKeys.push({ name: unique(`fk_${table}_${name}`), ...plain, onDelete });
             } else if (onDelete !== "setNull") {
               foreignKeys.push({ name: unique(`fk_${table}_${name}`), ...guarded, onDelete });
+            } else if (hasKeyPerTenant(target)) {
+              foreignKeys.push({ name: unique(`fk_${table}_${name}`), ...guarded, onDelete, cleared: name });
             } else {
               // SET NULL on the composite key would clear tenant_id too, so the action
               // stays on the plain key and a second, passive key guards the tenant.
@@ -431,6 +564,7 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
       }
 
       if (fieldDef.validate !== undefined) {
+        origin += ".validate";
         try {
           check(`${name}_valid`, lower(entity, fieldDef.validate) as Expr<boolean>);
         } catch (cause) {
@@ -446,7 +580,10 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
       }
     }
 
+    checkColumnNames(entity, columns);
+
     def?.invariants?.forEach((invariant, i) => {
+      origin = `entities.${entity.name}.invariants[${i}]`;
       try {
         check(snakeCase(invariant.code), lower(entity, invariant.rule) as Expr<boolean>);
       } catch (cause) {
@@ -466,13 +603,15 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
       tenantScoped && !cols.includes("tenant_id") ? ["tenant_id", ...cols] : [...cols];
 
     for (const resolvedField of entity.fields) {
-      if (resolvedField.def.unique !== true || !isStored(resolvedField)) continue;
-      if (STRUCTURED_KINDS.includes(resolvedField.def.type.kind) || resolvedField.def.type.kind === "money") continue;
+      if (resolvedField.def.unique !== true || !canBeUnique(entity, resolvedField, `entities.${entity.name}.fields.${resolvedField.name}`)) continue;
       const column = scalarColumn(resolvedField);
       indexes.push({ name: unique(`uq_${table}_${column}`), columns: tenantPrefix([column]), unique: true });
     }
 
     def?.indexes?.forEach((index, i) => {
+      const path = `entities.${entity.name}.indexes[${i}]`;
+      const members = index.fields.map((fieldName) => findField(entity, fieldName)).filter((f) => f !== undefined);
+      if (index.unique === true && !members.map((f) => canBeUnique(entity, f, path)).every(Boolean)) return;
       const cols: string[] = [];
       for (const fieldName of index.fields) {
         const target = findField(entity, fieldName);
@@ -488,7 +627,7 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
           diagnostics.push(
             warning(
               "SQL_INDEX_SKIPPED",
-              `entities.${entity.name}.indexes[${i}]`,
+              path,
               `Index on ${cols.join(", ")} is omitted: its predicate cannot be evaluated by the database because ${cause.message}.`,
             ),
           );
@@ -496,20 +635,23 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
         }
       }
       const isUnique = index.unique === true;
+      const name = unique(index.name ?? `${isUnique ? "uq" : "idx"}_${table}_${cols.join("_")}`);
+      origins.set(`${table}.${name}`, path);
       indexes.push({
-        name: unique(index.name ?? `${isUnique ? "uq" : "idx"}_${table}_${cols.join("_")}`),
+        name,
         columns: isUnique ? tenantPrefix(cols) : cols,
         unique: isUnique,
         ...(where !== undefined ? { where } : {}),
       });
     });
 
-    const primaryKey = entity.primaryKey
+    const key = entity.primaryKey
       .map((k) => findField(entity, k))
       .filter((f): f is ResolvedField => f !== undefined)
       .map(scalarColumn);
+    const primaryKey = hasKeyPerTenant(entity) ? tenantPrefix(key) : key;
 
-    if (tenantScoped && tenantParents.has(entity.name)) {
+    if (tenantScoped && tenantParents.has(entity.name) && !hasKeyPerTenant(entity)) {
       indexes.push({ name: unique(`uq_${table}_tenant_id_${primaryKey.join("_")}`), columns: ["tenant_id", ...primaryKey], unique: true });
     }
 
@@ -523,13 +665,36 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
       if (!covered) indexes.push({ name: unique(`idx_${table}_${referencing}`), columns: [...fk.columns], unique: false });
     }
 
-    const fullText: FullTextIndex[] = (def?.fullText ?? []).map((ft) => ({
-      name: unique(ft.name),
-      columns: ft.fields
+    const fullText: FullTextIndex[] = (def?.fullText ?? []).map((ft, i) => {
+      const name = unique(ft.name);
+      const path = `entities.${entity.name}.fullText[${i}]`;
+      origins.set(`${table}.${name}`, path);
+      const stored = ft.fields
         .map((fieldName) => findField(entity, fieldName))
         .filter((f): f is ResolvedField => f !== undefined && isStored(f))
-        .map(scalarColumn),
-    }));
+        .map(scalarColumn);
+      for (const column of stored) {
+        if (!RESERVED_FTS_COLUMNS.includes(column) && column !== name.toLowerCase()) continue;
+        diagnostics.push(error("SQL_RESERVED_NAME", path, `Full-text index "${name}" cannot cover a column called "${column}": SQLite has another use for that name there.`, column === "rank" ? "Rename the field." : "Give the index another name."));
+      }
+      return { name, columns: stored };
+    });
+
+    for (const [relationName, relation] of Object.entries(def?.relations ?? {})) {
+      const target = resolved.entities[relation.target];
+      const key = findField(target, relation.foreignKey);
+      if (relation.kind !== "hasOne" || target === undefined || key === undefined || key.def.unique === true) continue;
+      const alone = (names: readonly string[]): boolean => names.length === 1 && names[0] === relation.foreignKey;
+      if (alone(target.primaryKey) || spec.entities[target.name]?.indexes?.some((index) => index.unique === true && alone(index.fields)) === true) continue;
+      diagnostics.push(
+        warning(
+          "HAS_ONE_NOT_UNIQUE",
+          `entities.${entity.name}.relations.${relationName}`,
+          `"${entity.name}" has one "${relationName}", but nothing keeps several "${target.name}" records from pointing at the same one.`,
+          `Set unique: true on "${target.name}.${relation.foreignKey}".`,
+        ),
+      );
+    }
 
     return { name: table, entity: entity.name, columns, primaryKey, checks, indexes, foreignKeys, fullText };
   };
@@ -542,13 +707,19 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
     tables.push(...buildSystemTables(ir, systemPrefix, sharedSchema));
   }
   if (options.identityTables === true) {
-    tables.push(...buildIdentityTables(ir, systemPrefix, tableName, tenantParents));
+    tables.push(...buildIdentityTables(ir, systemPrefix, tableName, tenantParents, hasKeyPerTenant));
   }
 
+  // Letter case does not tell two names apart in SQL, so names are compared without it.
   const seen = new Map<string, string>();
+  const reserved = (name: string, what: string, path: string, hint: string): void => {
+    if (name !== "" && !/^sqlite_/i.test(name)) return;
+    diagnostics.push(error("SQL_RESERVED_NAME", path, `${what} cannot be called "${name}": ${name === "" ? "that is no name" : 'SQLite keeps names that begin with "sqlite_" for itself'}.`, hint));
+  };
   for (const table of tables) {
     const owner = table.entity !== undefined ? `entity "${table.entity}"` : "a system table";
-    const previous = seen.get(table.name);
+    reserved(table.name, `The table of ${owner}`, table.entity !== undefined ? `entities.${table.entity}` : "database", "Rename the entity, or set a table name through the generator's tableNames option.");
+    const previous = seen.get(table.name.toLowerCase());
     if (previous !== undefined) {
       diagnostics.push({
         severity: "error",
@@ -558,28 +729,31 @@ export function buildRelationalSchema(ir: AppIR, options: SchemaOptions = {}): S
         hint: "Set an explicit name through the generator's tableNames option.",
       });
     }
-    seen.set(table.name, owner);
+    seen.set(table.name.toLowerCase(), owner);
   }
   // Indexes and full-text tables live in the same namespace as tables. Names are kept apart within
   // one table as they are built; a name the specification gives twice, on two entities, is caught here.
   for (const table of tables) {
     const owner = table.entity !== undefined ? `entity "${table.entity}"` : `system table "${table.name}"`;
     for (const object of [...table.indexes.map((index) => ({ ...index, kind: "Index" })), ...table.fullText.map((ft) => ({ ...ft, kind: "Full-text index" }))]) {
-      const previous = seen.get(object.name);
+      const path = origins.get(`${table.name}.${object.name}`) ?? (table.entity !== undefined ? `entities.${table.entity}` : "database");
+      reserved(object.name, `${object.kind} of ${owner}`, path, "Give it another name.");
+      const names = [object.name, ...(object.kind === "Index" ? [] : FTS_SHADOWS.map((part) => `${object.name}_${part}`))].map((name) => name.toLowerCase());
+      const previous = names.map((name) => seen.get(name)).find((owner) => owner !== undefined);
       if (previous !== undefined) {
         diagnostics.push({
           severity: "error",
           code: "SQL_OBJECT_NAME_COLLISION",
-          path: table.entity !== undefined ? `entities.${table.entity}` : "database",
+          path,
           message: `${object.kind} "${object.name}" of ${owner} has the same name as an index or table of ${previous}; a database keeps one of each name.`,
           hint: `Give it a name of its own, for example "${table.name}_${object.name}".`,
         });
       }
-      seen.set(object.name, owner);
+      for (const name of names) seen.set(name, owner);
     }
   }
 
-  return { schema: { schemaVersion: 1, tables }, diagnostics };
+  return { schema: { schemaVersion: 1, tables }, diagnostics, origins };
 }
 
 /** Names of the identity tables, for targets that read and write them. */
@@ -589,6 +763,7 @@ export function identityTableNames(prefix = "sys_") {
     users: `${prefix}users`,
     userRoles: `${prefix}user_roles`,
     sessions: `${prefix}sessions`,
+    securityLog: `${prefix}security_log`,
     schemaInfo: `${prefix}schema_info`,
   } as const;
 }
@@ -605,6 +780,7 @@ function buildIdentityTables(
   prefix: string,
   tableName: (entity: string) => string,
   tenantParents: ReadonlySet<string>,
+  hasKeyPerTenant: (entity: ResolvedEntity) => boolean,
 ): Table[] {
   const { spec, resolved } = ir;
   const names = identityTableNames(prefix);
@@ -622,14 +798,23 @@ function buildIdentityTables(
   });
   const base = { checks: [], indexes: [], foreignKeys: [], fullText: [] };
   const plans = (spec.security.tenancy.plans ?? []).map((p) => p.key);
-  const roles = Object.keys(spec.security.roles);
+  const roles = Object.keys(spec.security.roles).sort();
 
   // A team the actor belongs to is a record of the entity that team-scoped rows point at.
   const teamForeignKeys: ForeignKey[] = [];
   const teamEntity = scopeTargetEntity(resolved, "team");
   const team = teamEntity !== undefined ? resolved.entities[teamEntity] : undefined;
   const teamKey = team?.primaryKey.length === 1 ? team.primaryKey[0] : undefined;
-  if (team && teamKey !== undefined && primaryKeyType(team)?.kind === "string") {
+  if (team && teamKey !== undefined && primaryKeyType(team)?.kind === "string" && hasKeyPerTenant(team)) {
+    teamForeignKeys.push({
+      name: identifier(`fk_${names.users}_team_id`),
+      columns: ["tenant_id", "team_id"],
+      refTable: tableName(team.name),
+      refColumns: ["tenant_id", snakeCase(teamKey)],
+      onDelete: "setNull",
+      cleared: "team_id",
+    });
+  } else if (team && teamKey !== undefined && primaryKeyType(team)?.kind === "string") {
     teamForeignKeys.push({
       name: identifier(`fk_${names.users}_team_id`),
       columns: ["team_id"],
@@ -672,6 +857,7 @@ function buildIdentityTables(
         uuid("department_id", true),
         stamp("created_at"),
         stamp("disabled_at", true),
+        { name: "must_change_password", type: { kind: "bool" }, nullable: false, default: { kind: "value", value: false } },
       ],
       primaryKey: ["id"],
       indexes: [
@@ -703,6 +889,27 @@ function buildIdentityTables(
       indexes: [{ name: identifier(`idx_${names.sessions}_expires_at`), columns: ["expires_at"], unique: false }],
       foreignKeys: [
         { name: identifier(`fk_${names.sessions}_user_id`), columns: ["user_id"], refTable: names.users, refColumns: ["id"], onDelete: "cascade" },
+      ],
+    },
+    {
+      ...base,
+      name: names.securityLog,
+      // Not append-only: entries hold addresses, and are deleted when they have served their time.
+      purpose: "Sign-ins and changes to users' access. Old entries are deleted by the application.",
+      columns: [
+        { name: "id", type: { kind: "bigint" }, nullable: false, identity: true },
+        stamp("occurred_at"),
+        uuid("tenant_id", true),
+        uuid("actor_id", true),
+        uuid("target_id", true),
+        text("event", 64),
+        text("detail", undefined, true),
+        text("address", 64, true),
+      ],
+      primaryKey: ["id"],
+      indexes: [
+        { name: identifier(`idx_${names.securityLog}_tenant_id`), columns: ["tenant_id", "id"], unique: false },
+        { name: identifier(`idx_${names.securityLog}_occurred_at`), columns: ["occurred_at"], unique: false },
       ],
     },
     {
@@ -763,7 +970,7 @@ function buildSystemTables(ir: AppIR, prefix: string, sharedSchema: boolean): Ta
     purpose: string,
     columns: Column[],
     primaryKey: string[],
-    extra: Partial<Pick<Table, "checks" | "indexes" | "foreignKeys" | "appendOnly">> = {},
+    extra: Partial<Pick<Table, "checks" | "indexes" | "foreignKeys" | "appendOnly" | "retention">> = {},
   ): Table => ({
     name: prefix + name,
     purpose,
@@ -773,7 +980,7 @@ function buildSystemTables(ir: AppIR, prefix: string, sharedSchema: boolean): Ta
     indexes: extra.indexes ?? [],
     foreignKeys: extra.foreignKeys ?? [],
     fullText: [],
-    ...(extra.appendOnly === true ? { appendOnly: true } : {}),
+    ...(extra.appendOnly === true ? { appendOnly: true, ...(extra.retention !== undefined ? { retention: extra.retention } : {}) } : {}),
   });
   const index = (tableName: string, columns: string[], opts: { unique?: boolean; where?: Expr<boolean>; name?: string } = {}): Index => ({
     name: identifier(opts.name ?? `${opts.unique ? "uq" : "idx"}_${prefix}${tableName}_${columns.join("_")}`),
@@ -785,6 +992,7 @@ function buildSystemTables(ir: AppIR, prefix: string, sharedSchema: boolean): Ta
   const tables: Table[] = [];
 
   if (spec.security.audit?.enabled === true || hasTrait("auditable")) {
+    const days = spec.security.audit?.retentionDays;
     tables.push(
       table(
         "audit_log",
@@ -794,6 +1002,7 @@ function buildSystemTables(ir: AppIR, prefix: string, sharedSchema: boolean): Ta
         {
           indexes: [index("audit_log", [...tenantKey, "entity", "entity_id", "occurred_at"])],
           appendOnly: spec.security.audit?.immutableLog === true,
+          ...(days !== undefined ? { retention: { column: "occurred_at", days } } : {}),
         },
       ),
     );

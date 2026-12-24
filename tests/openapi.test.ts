@@ -283,3 +283,41 @@ test("output does not depend on the key order of the IR", () => {
     assert.deepEqual(openApiGenerator.generate(reloaded).files, openApiGenerator.generate(ir).files);
   }
 });
+
+test("limits JSON Schema cannot express stand beside the type, for tools and for people", () => {
+  const { doc } = build(
+    withApp({
+      entities: {
+        Project,
+        Task: taskWith({
+          fields: {
+            ...taskFields,
+            hours: f.decimal({ precision: 5, scale: 2, min: "0", max: "10", description: "Time spent." }),
+            due: f.date({ min: "2020-01-01" }),
+            price: f.money({ minMinor: 100, maxMinor: 5000, allowedCurrencies: ["NOK", "EUR"], required: true }),
+            fee: f.money({ allowNegative: false }),
+            note: f.date(),
+          },
+        }),
+      },
+    }),
+  );
+  const { hours, due, price, fee, note } = doc.components.schemas.TaskWrite.properties;
+  assert.deepEqual([hours["x-minimum"], hours["x-maximum"], hours.description], ["0", "10", "Time spent.\n\nMinimum 0. Maximum 10."]);
+  assert.deepEqual([due["x-minimum"], due["x-maximum"], due.description], ["2020-01-01", undefined, "Minimum 2020-01-01."]);
+  assert.equal(price.$ref, "#/components/schemas/Money", "beside the reference, not in the shared schema");
+  assert.deepEqual([price["x-minimum"], price["x-maximum"], price["x-currencies"]], [100, 5000, ["NOK", "EUR"]]);
+  assert.equal(price.description, "Minimum 100 in minor units. Maximum 5000 in minor units. Currency: NOK, EUR.");
+  assert.equal(fee["x-minimum"], 0);
+  assert.equal(note.description, undefined);
+  assert.equal(doc.components.schemas.Money["x-minimum"], undefined);
+});
+
+test("a time of day is described as it is sent: without an offset, and with seconds only when there are any", () => {
+  const { doc } = build(withApp({ entities: { Project, Task: taskWith({ fields: { ...taskFields, at: f.time({ default: "12:30:00" }) } }) } }));
+  const { at } = doc.components.schemas.TaskDetail.properties;
+  assert.equal(at.format, undefined);
+  assert.equal(at.default, "12:30");
+  const pattern = new RegExp(at.pattern);
+  assert.deepEqual(["09:30", "23:59:59", "24:00", "9:30", "09:30Z"].map((text) => pattern.test(text)), [true, true, false, false, false]);
+});

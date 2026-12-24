@@ -13,14 +13,14 @@ import type { CompactApp, CompactEntity, CompactExtension, CompactMenuGroup, Com
  */
 
 /** The parts of an entity that are about showing it. Kept as a value, because the expansion divides by it too. */
-export const SCREEN_PARTS = ["path", "list", "filters", "empty", "detail", "subtitle", "summary", "related", "form", "newLabel", "menu"] as const satisfies readonly (keyof CompactEntity)[];
+export const SCREEN_PARTS = ["screens", "path", "list", "filters", "empty", "detail", "subtitle", "summary", "related", "form", "newLabel", "menu"] as const satisfies readonly (keyof CompactEntity)[];
 export type ScreenPart = (typeof SCREEN_PARTS)[number];
 
 export type CompactScreens = Pick<CompactEntity, ScreenPart>;
 export type CompactServerEntity = Omit<CompactEntity, ScreenPart>;
-type ClientExtension = "routes" | "views" | "navigation";
+export type ClientExtension = "routes" | "views" | "navigation";
 
-export interface CompactServer extends Omit<CompactApp, "entities" | "home" | "menu" | "ui" | "extend"> {
+export interface CompactServer extends Omit<CompactApp, "entities" | "home" | "menu" | "ui" | "extend" | "screens"> {
   readonly entities: Readonly<Record<string, CompactServerEntity>>;
   readonly extend?: Omit<CompactExtension, ClientExtension>;
 }
@@ -47,12 +47,13 @@ export interface CompactSystem {
 /** A server that has screens in it is told where they go. */
 export type CheckCompactServer<T> = CheckCompactApp<T> & {
   readonly entities: { readonly [N in EntityNames<T>]: { readonly [P in ScreenPart & keyof Entities<T>[N]]: Mistake<`"${P}" is about showing ${N}; it belongs in a client's screens`> } };
-} & { readonly [P in keyof T & ("home" | "menu" | "ui")]: Mistake<`"${P}" belongs in a client`> } & (T extends { readonly extend: infer X }
+} & { readonly [P in keyof T & ("home" | "menu" | "ui" | "screens")]: Mistake<`"${P}" belongs in a client`> } & (T extends { readonly extend: infer X }
     ? { readonly extend: { readonly [P in keyof X & ClientExtension]: Mistake<`"${P}" belong in a client's extend`> } }
     : unknown);
 
 type RoleMap<S> = S extends { readonly roles: infer R } ? R : never;
-export type RoleNames<S> = keyof RoleMap<S> & string;
+/** Written as a condition so that a message lists the roles instead of printing the server they are taken from. */
+export type RoleNames<S> = S extends { readonly roles: infer R } ? keyof R & string : never;
 
 /** Whether a role holds a verb. A verb that points at another is held where it points. */
 type Holds<Role, S, N, V> = Role extends { readonly admin: true }
@@ -102,7 +103,7 @@ export type ScreensFor<S, N extends EntityNames<S>, R extends RoleNames<S>, E = 
   readonly subtitle?: Visible<S, R, N>;
   readonly summary?: readonly Visible<S, R, N>[];
   readonly related?: readonly RelatedTo<S, E, R>[];
-} & (N extends EntitiesWith<S, R, "write"> ? { readonly form?: Items<Editable<S, R, N>, FormFieldLayoutDef>; readonly newLabel?: LocalizedText } : { readonly form?: never; readonly newLabel?: never });
+} & (N extends EntitiesWith<S, R, "write"> ? { readonly form?: Items<Editable<S, R, N>, FormFieldLayoutDef>; readonly newLabel?: LocalizedText } : { readonly [P in "form" | "newLabel"]?: Mistake<`none of this client's roles can write ${N}, so a form could never be saved`> });
 
 export type CompactClientFor<S, R extends RoleNames<S>, N extends EntitiesWith<S, R, "read">, Route extends string> = Omit<CompactClient, "roles" | "screens" | "home" | "menu" | "extend"> & {
   readonly roles: readonly [R, ...R[]];

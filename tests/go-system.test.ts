@@ -38,7 +38,9 @@ describe("Generating from a system", () => {
 
   test("clients that cannot be told apart, or leave the administrator out, are refused", () => {
     const codes = (clients: Parameters<typeof defineCompactSystem>[0]["clients"]) => generate(defineCompactSystem({ server: supportServer, clients }), [goGenerator]).diagnostics.map((d) => [d.code, d.path]);
-    assert.deepEqual(codes({ myDesk: desk, "my-desk": desk }), [["GO_CLIENT_NAME", "clients.my-desk"]]);
+    // Before any target sees them, since every target writes files by the client's name.
+    const alike = compileSystem(defineCompactSystem({ server: supportServer, clients: { MyDesk: desk, myDesk: desk } }));
+    assert.deepEqual(alike.ok ? [] : alike.diagnostics.map((d) => [d.code, d.path]), [["CLIENT_NAME_COLLISION", "clients.myDesk"]]);
     assert.deepEqual(codes({ desk, static: portal }), [["GO_CLIENT_NAME", "clients.static"]]);
     assert.deepEqual(codes({ portal }), [["GO_NO_ADMIN_CLIENT", "clients"]]);
   });

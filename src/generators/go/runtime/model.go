@@ -3,7 +3,11 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 )
 
 // The application is described by app.model.json, which the generator derives
@@ -23,24 +27,30 @@ var templateFS embed.FS
 var staticFS embed.FS
 
 type Model struct {
-	App      AppInfo             `json:"app"`
-	Session  SessionConfig       `json:"session"`
-	Identity IdentityConfig      `json:"identity"`
-	Plans    []Plan              `json:"plans"`
-	Limits   []Limit             `json:"limits"`
-	Roles    []*Role             `json:"roles"`
-	Params   map[string]CtxParam `json:"params"`
-	Enums    map[string]*Enum    `json:"enums"`
-	Entities map[string]*Entity  `json:"entities"`
-	Machines map[string]*Machine `json:"machines"`
-	Actions  map[string]*Action  `json:"actions"`
-	API      []*APIOperation     `json:"api"`
-	Views    map[string]*View    `json:"views"`
-	Routes   []*Route            `json:"routes"`
-	Nav      []NavGroup          `json:"nav"`
-	HomePath string              `json:"homePath"`
-	Messages map[string]string   `json:"messages"`
-	Checks   map[string]Check    `json:"checks"`
+	App       AppInfo             `json:"app"`
+	Session   SessionConfig       `json:"session"`
+	Identity  IdentityConfig      `json:"identity"`
+	Plans     []Plan              `json:"plans"`
+	Limits    []Limit             `json:"limits"`
+	RateLimit RateLimit           `json:"rateLimit"`
+	Roles     []*Role             `json:"roles"`
+	Params    map[string]CtxParam `json:"params"`
+	Enums     map[string]*Enum    `json:"enums"`
+	Entities  map[string]*Entity  `json:"entities"`
+	Machines  map[string]*Machine `json:"machines"`
+	Actions   map[string]*Action  `json:"actions"`
+	API       []*APIOperation     `json:"api"`
+	Views     map[string]*View    `json:"views"`
+	Routes    []*Route            `json:"routes"`
+	Nav       []NavGroup          `json:"nav"`
+	HomePath  string              `json:"homePath"`
+	Messages  map[string]string   `json:"messages"`
+	Checks    map[string]Check    `json:"checks"`
+
+	AuditTenant bool `json:"auditTenant"` // the audit trail says which workspace an entry is from
+
+	SchemaHash string `json:"schemaHash"` // of schema.sql without its comments
+	Timezone   string `json:"timezone"`   // what the specification says, for when the installation does not
 
 	// Set for each client of a system; a single application is a client without a name.
 	Client  ClientInfo        `json:"client"`
@@ -87,6 +97,12 @@ type Plan struct {
 	Label    string             `json:"label"`
 	Features []string           `json:"features"`
 	Limits   map[string]float64 `json:"limits"`
+}
+
+// RateLimit is how many requests each user may make; zero is without limit.
+type RateLimit struct {
+	PerMinute int `json:"perMinute"`
+	Burst     int `json:"burst"`
 }
 
 // Limit says what one limit of a plan counts: the tenant's members, or the rows
@@ -175,6 +191,18 @@ func (e *Entity) fieldByColumn(column string) *Field {
 	return nil
 }
 
+// sorted is what rows are ordered and compared by. Text puts "9" after "10".
+func (f *Field) sorted() string {
+	column := "t." + quote(f.Column)
+	switch {
+	case f.Wide:
+		return "CAST(" + column + " AS REAL)"
+	case f.Kind == "string" || f.Kind == "text":
+		return column + " COLLATE NOCASE"
+	}
+	return column
+}
+
 type RowAccess struct {
 	Scope map[string]string `json:"scope"` // own | team | department -> column
 	Rules []string          `json:"rules"` // SQL predicates over the row (alias t) and the actor
@@ -201,14 +229,36 @@ type Field struct {
 	MinDate         string   `json:"minDate"`
 	MaxDate         string   `json:"maxDate"`
 	Scale           int      `json:"scale"`
+	Precision       int      `json:"precision"`
+	Wide            bool     `json:"wide"` // a decimal kept as text, having more digits than a float
 	Default         any      `json:"default"`
 	Hint            string   `json:"hint"`
 	Placeholder     string   `json:"placeholder"`
 	CurrencyColumn  string   `json:"currencyColumn"`
 	DefaultCurrency string   `json:"defaultCurrency"`
 	Currencies      []string `json:"currencies"`
-	Read            string   `json:"read"`  // permission needed to see it, beyond reading the record
-	Write           string   `json:"write"` // permission needed to set it, beyond writing the record
+	Read            string   `json:"read"`   // permission needed to see it, beyond reading the record
+	Write           string   `json:"write"`  // permission needed to set it, beyond writing the record
+	User            bool     `json:"user"`   // holds who did something: the id of a user, shown by name
+	Redact          bool     `json:"redact"` // a change to it is logged without its values
+	Hidden          bool     `json:"hidden"` // can be set, and is never sent: writeOnly or secret
+	Unit            string   `json:"unit"`   // what a duration counts: ms | seconds | minutes | hours | days
+
+	pattern *regexp.Regexp // Pattern, ready for use
+}
+
+// prepare reads what the field is checked by, once. A rule that cannot be read
+// stops the program: an application that quietly did without it would accept anything.
+func (f *Field) prepare() error {
+	if f.Pattern == "" {
+		return nil
+	}
+	pattern, err := regexp.Compile(f.Pattern)
+	if err != nil {
+		return fmt.Errorf("the pattern %q cannot be used: %w", f.Pattern, err)
+	}
+	f.pattern = pattern
+	return nil
 }
 
 type Auth struct {
@@ -316,6 +366,7 @@ type Transition struct {
 	From          []string     `json:"from"`
 	To            string       `json:"to"`
 	Guard         string       `json:"guard"`
+	GuardAsks     bool         `json:"guardAsks"` // it reads what the form asks for, so a page cannot answer it
 	GuardMessage  string       `json:"guardMessage"`
 	Confirm       string       `json:"confirm"`
 	RequireReason bool         `json:"requireReason"`
@@ -490,11 +541,28 @@ func loadModel(client json.RawMessage) (*Model, error) {
 	for _, r := range m.Roles {
 		m.roles[r.Name] = r
 	}
-	for _, e := range m.Entities {
+	var problems []error
+	for _, name := range slices.Sorted(maps.Keys(m.Entities)) {
+		e := m.Entities[name]
 		e.fields = map[string]*Field{}
 		for _, f := range e.Fields {
 			e.fields[f.Name] = f
+			if err := f.prepare(); err != nil {
+				problems = append(problems, fmt.Errorf("the field %s of %s: %w", f.Name, name, err))
+			}
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Machines)) {
+		for _, t := range m.Machines[name].Transitions {
+			for _, f := range t.Inputs {
+				if err := f.prepare(); err != nil {
+					problems = append(problems, fmt.Errorf("the input %s of %s in %s: %w", f.Name, t.Action, name, err))
+				}
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return nil, errors.Join(problems...)
 	}
 	return &m, nil
 }

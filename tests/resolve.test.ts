@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { defineEntity, dto, f, findDtoField, findField, op, resolveEntity, stableStringify, type AppIR } from "../src/index.ts";
+import { defineEntity, dto, e, f, findDtoField, findField, op, resolveEntities, resolveEntity, resolveModel, resolveRowAccess, stableStringify, type AppIR } from "../src/toolkit.ts";
 import { invoicingApp } from "../src/examples/invoicing/app.ts";
 import { base, compile, withApp } from "./helpers.ts";
 
@@ -185,4 +185,26 @@ test("the resolved model survives a JSON round trip unchanged", () => {
   const roundTripped = JSON.parse(stableStringify(ir)) as AppIR;
   assert.deepEqual(roundTripped.resolved, JSON.parse(JSON.stringify(ir.resolved)));
   assert.equal(roundTripped.resolved.actions.length, 25);
+});
+
+test("a row rule remembers which policy it came from", () => {
+  const rule = e.eq(e.field("title"), e.lit("x"));
+  const spec = withApp({
+    security: {
+      ...base.security,
+      rowPolicies: [
+        { entity: "Task", operations: ["read"], scopeMapping: {} },
+        { entity: "Project", operations: ["read"], rule: e.isNotNull(e.field("name")) },
+        { entity: "Task", operations: ["update", "read"], rule },
+      ],
+    },
+  });
+  const { read, update, create } = resolveRowAccess(spec, resolveEntities(spec))["Task"]?.operations ?? {};
+  assert.deepEqual([read?.policies, update?.policies, create?.policies], [[2], [2], []]);
+  assert.deepEqual(read?.rules, [rule]);
+});
+
+test("an unknown tenancy mode never resolves to anything", () => {
+  const spec = withApp({ security: { ...base.security, tenancy: { mode: "shared" as "sharedSchema" } } });
+  assert.throws(() => resolveModel(spec), /Unknown tenancy mode "shared"/);
 });

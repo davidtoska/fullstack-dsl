@@ -35,7 +35,8 @@ export type AuthScheme =
       readonly allowJitProvisioning?: boolean;
     };
 
-export type AccessScope = "own" | "team" | "department" | "tenant" | "all";
+export const ACCESS_SCOPES = ["own", "team", "department", "tenant", "all"] as const;
+export type AccessScope = (typeof ACCESS_SCOPES)[number];
 
 export interface PermissionDef {
   readonly description: LocalizedText;
@@ -54,9 +55,12 @@ export interface RoleDef {
   readonly isAdmin?: boolean;
 }
 
+/** What a row policy can hold for. */
+export const ROW_POLICY_OPERATIONS = ["read", "create", "update", "delete", "transition"] as const;
+
 export interface RowPolicyDef {
   readonly entity: string;
-  readonly operations: readonly ("read" | "create" | "update" | "delete" | "transition")[];
+  readonly operations: readonly (typeof ROW_POLICY_OPERATIONS)[number][];
   /** Standard hierarchical scope field mapping. */
   readonly scopeMapping?: {
     readonly ownerField?: string;
@@ -106,8 +110,10 @@ export type PlanLimitDef =
       readonly label?: LocalizedText;
     };
 
+export const TENANCY_MODES = ["single", "sharedSchema", "databasePerTenant"] as const;
+
 export interface TenancyConfig {
-  readonly mode: "single" | "sharedSchema" | "databasePerTenant";
+  readonly mode: (typeof TENANCY_MODES)[number];
   readonly allowSelfServiceSignup?: boolean;
   /** The limits plans can set, and what each of them counts. */
   readonly limits?: Readonly<Record<string, PlanLimitDef>>;

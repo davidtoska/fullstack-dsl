@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -12,7 +13,8 @@ import (
 )
 
 // A Record is one row, keyed by field name. Values are nil, string, int64,
-// float64, bool, or Money. Keys starting with "?" hold evaluated conditions.
+// float64, bool, or Money. Keys starting with "?" hold evaluated conditions,
+// and those starting with "#" what a decimal is ordered by: the number itself.
 type Record map[string]any
 
 type Money struct {
@@ -63,10 +65,37 @@ func normalize(f *Field, raw any) any {
 	if raw == nil {
 		return nil
 	}
-	if f.Kind == "bool" {
+	switch f.Kind {
+	case "bool":
 		return truthy(raw)
+	case "decimal":
+		// SQLite keeps 5.00 as 5. Here a decimal is always text with all its decimals, so equal amounts are equal.
+		text := fmt.Sprint(raw)
+		if x, ok := raw.(float64); ok {
+			text = strconv.FormatFloat(x, 'f', f.Scale, 64)
+		}
+		if decimalPattern.MatchString(text) {
+			text, _ = decimalText(text, f.Scale)
+		}
+		return text
 	}
 	return raw
+}
+
+// sameValue reports whether two values of a field are one. A change is what
+// this says is different, wherever that is asked: saving, locked fields, the
+// fields someone may not set, and the audit trail.
+func sameValue(f *Field, a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if f != nil && f.Kind == "time" {
+		return timeText(fmt.Sprint(a)) == timeText(fmt.Sprint(b))
+	}
+	if f != nil {
+		a, b = normalize(f, a), normalize(f, b)
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
 }
 
 // find selects records of an entity. The caller supplies the predicate, which
@@ -119,6 +148,9 @@ func (s *Server) find(ctx context.Context, db execer, a *Actor, ent *Entity, whe
 				continue
 			}
 			rec[f.Name] = normalize(f, raw[i])
+			if f.Kind == "decimal" && !f.Wide {
+				rec["#"+f.Name] = raw[i]
+			}
 			i++
 		}
 		for _, c := range conds {
@@ -130,8 +162,43 @@ func (s *Server) find(ctx context.Context, db execer, a *Actor, ent *Entity, whe
 	return out, rows.Err()
 }
 
+// keyPredicate finds the record with a key. SQLite would also find number 1 by
+// "01" or "1.0"; only the way the key is written is an address of the record.
 func (s *Server) keyPredicate(q *query, ent *Entity, id string) string {
+	if f := ent.field(ent.Key); f != nil && f.Kind == "int" {
+		if n, err := strconv.ParseInt(id, 10, 64); err != nil || strconv.FormatInt(n, 10) != id {
+			return "1 = 0"
+		}
+	}
 	return "t." + quote(ent.column(ent.Key)) + " = " + q.bind(id)
+}
+
+// storedKey is the key as the record itself has it. A natural key may be found
+// by another spelling, such as other letter case, and the audit trail must not
+// be split between them.
+func (s *Server) storedKey(ctx context.Context, db execer, a *Actor, ent *Entity, id string) (string, error) {
+	f := ent.field(ent.Key)
+	if ent.KeyGen != "natural" || f == nil {
+		return id, nil
+	}
+	q := newQuery()
+	text := "SELECT t." + quote(f.Column) + " FROM " + quote(ent.Table) + " AS t WHERE " + s.keyPredicate(q, ent, id)
+	if ent.Tenant != "" {
+		text += " AND t." + quote(ent.Tenant) + " = " + q.bind(a.TenantID)
+	}
+	args, err := s.args(a, text, q)
+	if err != nil {
+		return "", err
+	}
+	var raw any
+	err = db.QueryRowContext(ctx, text, args...).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, nil // whoever asked finds out for themselves
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprint(normalize(f, raw)), nil
 }
 
 // one loads a single record through a row filter; errNotFound covers both
@@ -291,8 +358,7 @@ func (s *Server) bookkeeping(q *query, a *Actor, ent *Entity) []string {
 }
 
 // updateRecord writes the given fields to one record inside the row filter.
-// With a version, the write only lands if nobody changed the record since.
-func (s *Server) updateRecord(ctx context.Context, tx *sql.Tx, a *Actor, ent *Entity, id string, values map[string]any, filter string, q *query, version *int64) error {
+func (s *Server) updateRecord(ctx context.Context, tx *sql.Tx, a *Actor, ent *Entity, id string, values map[string]any, filter string, q *query) error {
 	var sets []string
 	for name, v := range values {
 		f := ent.field(name)
@@ -313,9 +379,6 @@ func (s *Server) updateRecord(ctx context.Context, tx *sql.Tx, a *Actor, ent *En
 		return nil
 	}
 	where := s.keyPredicate(q, ent, id) + " AND " + filter
-	if version != nil && ent.has("version") {
-		where += " AND t." + quote(ent.column("version")) + " = " + q.bind(*version)
-	}
 	text := "UPDATE " + quote(ent.Table) + " AS t SET " + strings.Join(sets, ", ") + " WHERE " + where
 	n, err := s.exec(ctx, tx, a, text, q)
 	if err != nil {
@@ -370,6 +433,9 @@ func (s *Server) transition(ctx context.Context, a *Actor, ent *Entity, tr *Tran
 		return err
 	}
 	defer tx.Rollback()
+	if id, err = s.storedKey(ctx, tx, a, ent, id); err != nil {
+		return err
+	}
 
 	q := newQuery()
 	for name, v := range inputs {
@@ -449,7 +515,8 @@ func (s *Server) audit(ctx context.Context, tx *sql.Tx, a *Actor, ent *Entity, i
 		encoded = string(b)
 	}
 	args := []any{ent.Name, id, action, a.ID, optional(reason), encoded}
-	if ent.Tenant != "" {
+	// Also for a record all workspaces share: the entry belongs to the one the change came from.
+	if s.m.AuditTenant {
 		cols = append(cols, `"tenant_id"`)
 		args = append(args, a.TenantID)
 	}
@@ -458,13 +525,18 @@ func (s *Server) audit(ctx context.Context, tx *sql.Tx, a *Actor, ent *Entity, i
 	return err
 }
 
-// diff lists the fields whose value changes, for the audit trail.
+// diff lists the fields whose value changes, for the audit trail. Of a field
+// whose privacy the specification protects there, it says only that it changed.
 func diff(ent *Entity, before Record, values map[string]any) map[string]any {
 	changes := map[string]any{}
 	for name, to := range values {
 		from := before[name]
-		if fmt.Sprint(from) != fmt.Sprint(to) {
+		f := ent.field(name)
+		if !sameValue(f, from, to) {
 			changes[name] = map[string]any{"from": from, "to": to}
+			if f != nil && f.Redact {
+				changes[name] = map[string]any{"redacted": true}
+			}
 		}
 	}
 	return changes
@@ -490,10 +562,20 @@ func (s *Server) historyPage(ctx context.Context, a *Actor, ent *Entity, id stri
 	if table == "" {
 		return nil, nil
 	}
-	text := `SELECT l."id", l."occurred_at", l."action", l."actor_id", l."reason", l."changes", u."display_name"
+	id, err := s.storedKey(ctx, s.db, a, ent, id)
+	if err != nil {
+		return nil, err
+	}
+	// Of a record that workspaces share, everyone sees what changed. Who did it,
+	// and why, is shown only to the workspace they belong to.
+	foreign, args := "0", []any{}
+	if ent.Tenant == "" && s.m.AuditTenant {
+		foreign, args = `l."tenant_id" <> ?`, append(args, a.TenantID)
+	}
+	text := `SELECT l."id", l."occurred_at", l."action", l."actor_id", l."reason", l."changes", u."display_name", ` + foreign + `
 		FROM ` + quote(table) + ` AS l LEFT JOIN ` + quote(s.m.Identity.Tables["users"]) + ` AS u ON u."id" = l."actor_id"
 		WHERE l."entity" = ? AND l."entity_id" = ?`
-	args := []any{ent.Name, id}
+	args = append(args, ent.Name, id)
 	if ent.Tenant != "" {
 		text += ` AND l."tenant_id" = ?`
 		args = append(args, a.TenantID)
@@ -511,12 +593,21 @@ func (s *Server) historyPage(ctx context.Context, a *Actor, ent *Entity, id stri
 	for rows.Next() {
 		var entry auditEntry
 		var reason, changes, actor, actorID sql.NullString
-		if err := rows.Scan(&entry.ID, &entry.At, &entry.Action, &actorID, &reason, &changes, &actor); err != nil {
+		var foreign bool
+		if err := rows.Scan(&entry.ID, &entry.At, &entry.Action, &actorID, &reason, &changes, &actor, &foreign); err != nil {
 			return nil, err
 		}
-		entry.Reason, entry.Actor, entry.ActorID = reason.String, actor.String, actorID.String
+		if !foreign {
+			entry.Reason, entry.Actor, entry.ActorID = reason.String, actor.String, actorID.String
+		}
 		if changes.Valid {
 			json.Unmarshal([]byte(changes.String), &entry.Changes)
+		}
+		// An entry may be from before the field was protected.
+		for name := range entry.Changes {
+			if f := ent.field(name); f != nil && f.Redact {
+				entry.Changes[name] = map[string]any{"redacted": true}
+			}
 		}
 		out = append(out, entry)
 	}
@@ -571,6 +662,32 @@ func (s *Server) labels(ctx context.Context, a *Actor, target *Entity, ids []str
 	return out, rows.Err()
 }
 
+// userNames fills in the names of users of the actor's own workspace, keyed by id.
+func (s *Server) userNames(ctx context.Context, a *Actor, names map[string]string) error {
+	delete(names, "")
+	if len(names) == 0 {
+		return nil
+	}
+	q := newQuery()
+	var marks []string
+	for id := range names {
+		marks = append(marks, q.bind(id))
+	}
+	rows, err := s.rows(ctx, s.db, a, `SELECT "id", "display_name" FROM `+quote(s.m.Identity.Tables["users"])+` WHERE "tenant_id" = `+q.bind(a.TenantID)+` AND "id" IN (`+strings.Join(marks, ", ")+`)`, q)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		names[id] = name
+	}
+	return rows.Err()
+}
+
 // lookupFilter bounds the records a reference may point at: what the actor
 // may read through the lookup's action, or the whole tenant when there is none.
 func (s *Server) lookupFilter(ctx context.Context, q *query, a *Actor, lk Lookup) (*Entity, string) {
@@ -593,48 +710,80 @@ func (s *Server) lookupFilter(ctx context.Context, q *query, a *Actor, lk Lookup
 
 const maxChoices = 500
 
-func (s *Server) choices(ctx context.Context, a *Actor, lk Lookup, selected string) ([]Option, error) {
+// choices lists the records a reference may point at, as many as fit in a
+// form, and says whether there are more. The caller sees to it that what is stored is among them: withStored.
+func (s *Server) choices(ctx context.Context, a *Actor, lk Lookup, selected string) (options []Option, more bool, err error) {
 	q := newQuery()
 	target, filter := s.lookupFilter(ctx, q, a, lk)
 	if target == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	key := "t." + quote(target.column(target.Key))
 	label := "t." + quote(s.labelColumn(a, target, lk.Label))
 	if target.has("archivedAt") {
 		filter += " AND (t." + quote(target.column("archivedAt")) + " IS NULL OR " + key + " = " + q.bind(selected) + ")"
 	}
-	text := "SELECT " + key + ", " + label + " FROM " + quote(target.Table) + " AS t WHERE " + filter + " ORDER BY " + label + " COLLATE NOCASE LIMIT " + strconv.Itoa(maxChoices)
+	text := "SELECT " + key + ", " + label + " FROM " + quote(target.Table) + " AS t WHERE " + filter + " ORDER BY " + label + " COLLATE NOCASE LIMIT " + strconv.Itoa(maxChoices+1)
 	rows, err := s.rows(ctx, s.db, a, text, q)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
-	var out []Option
 	for rows.Next() {
 		var id, text any
 		if err := rows.Scan(&id, &text); err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if len(options) == maxChoices {
+			more = true
+			break
 		}
 		value := fmt.Sprint(id)
-		out = append(out, Option{Value: value, Label: fmt.Sprint(text), Selected: value == selected})
+		options = append(options, Option{Value: value, Label: fmt.Sprint(text), Selected: value == selected})
 	}
-	return out, rows.Err()
+	return options, more, rows.Err()
 }
 
-// mayReference reports whether the actor may point a reference at this record.
-func (s *Server) mayReference(ctx context.Context, a *Actor, lk Lookup, id string) (bool, error) {
+// withStored puts what a record holds among the choices when it is not one of
+// them: beyond the limit, or not the actor's to choose. A form without it would
+// clear the reference when saved. Its name is shown as on the record's page.
+func (s *Server) withStored(ctx context.Context, a *Actor, lk Lookup, options []Option, stored string) ([]Option, error) {
+	if stored == "" || offers(options, stored) {
+		return options, nil
+	}
+	label := stored
+	if target := s.m.Entities[lk.Entity]; target != nil {
+		names, err := s.labels(ctx, a, target, []string{stored})
+		if err != nil {
+			return nil, err
+		}
+		label = firstOf(names[stored], stored)
+	}
+	return append(options, Option{Value: stored, Label: label}), nil
+}
+
+func offers(options []Option, value string) bool {
+	return slices.ContainsFunc(options, func(o Option) bool { return o.Value == value })
+}
+
+// mayReference reports whether the actor may point a reference at this record,
+// and gives its key as the record has it: that is what a reference must hold
+// for labels, filters and related lists to find it.
+func (s *Server) mayReference(ctx context.Context, a *Actor, lk Lookup, id string) (key string, ok bool, err error) {
 	q := newQuery()
 	target, filter := s.lookupFilter(ctx, q, a, lk)
 	if target == nil {
-		return false, nil
+		return "", false, nil
 	}
 	text := "SELECT count(*) FROM " + quote(target.Table) + " AS t WHERE " + s.keyPredicate(q, target, id) + " AND " + filter
 	args, err := s.args(a, text, q)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	var n int
-	err = s.db.QueryRowContext(ctx, text, args...).Scan(&n)
-	return n > 0, err
+	if err := s.db.QueryRowContext(ctx, text, args...).Scan(&n); err != nil || n == 0 {
+		return "", false, err
+	}
+	key, err = s.storedKey(ctx, s.db, a, target, id)
+	return key, err == nil, err
 }

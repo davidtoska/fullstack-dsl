@@ -153,9 +153,14 @@ export interface CompactRelated {
 // Entity
 // ---------------------------------------------------------------------------
 
+export const SCREEN_MODES = ["auto", "written"] as const;
+/** Whether an entity's screens follow from its fields, or are only those written out. */
+export type ScreenMode = (typeof SCREEN_MODES)[number];
+
 export interface CompactEntity {
   // -- The data, as in the ordinary format -----------------------------------
   readonly label: LocalizedText;
+  /** Heads the list and stands in the menu. Without it the label is used as it is, with a warning. */
   readonly pluralLabel?: LocalizedText;
   readonly description?: LocalizedText;
   readonly primaryKey?: PrimaryKeyStrategy;
@@ -166,6 +171,12 @@ export interface CompactEntity {
   readonly fullText?: readonly FullTextIndexDef[];
   readonly invariants?: readonly InvariantDef[];
   readonly sequences?: readonly SequenceDef[];
+  /**
+   * The field a record is known by: its heading, and what stands for it in
+   * lists and dropdowns. Default: a field called `name`, `title` or `subject`,
+   * then the first column that is a line of text, then the first required one.
+   * A field that is secret or under `fieldAccess` is never chosen.
+   */
   readonly displayField?: string;
 
   readonly lifecycle?: CompactLifecycle;
@@ -197,6 +208,17 @@ export interface CompactEntity {
   readonly afterSave?: readonly EffectStep[];
 
   // -- Screens ---------------------------------------------------------------
+  /**
+   * `"auto"` writes the list, the page and the form from the fields, for an
+   * entity with `access: { read }`: a list of the display field, the state and
+   * up to five short fields; a page with every field that can be read back; a
+   * form (given `write`) with every field that can be set, required ones first.
+   * Secret fields are left out, unless the form cannot be saved without them,
+   * and a field under `fieldAccess.read` is not put in the list. A `list`,
+   * `detail` or `form` that is written wins. `"written"`, the default, shows
+   * only what is written.
+   */
+  readonly screens?: ScreenMode;
   /** Default: the resource's name, `/invoice-lines`. */
   readonly path?: string;
   /** Columns of the list. Giving it puts the entity in the menu. */
@@ -273,6 +295,8 @@ export interface CompactApp {
   readonly structs?: Readonly<Record<string, StructDef>>;
   readonly entities: Readonly<Record<string, CompactEntity>>;
   readonly roles: Readonly<Record<string, CompactRole>>;
+  /** What an entity that does not say has for `screens`. Default `"written"`. */
+  readonly screens?: ScreenMode;
   /** The entity whose list is the start page. Default: the first entity with a list. */
   readonly home?: string;
   /** The menu, by entity name. Default: one group, every entity with a list, in the order written. */

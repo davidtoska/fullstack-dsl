@@ -1,0 +1,27 @@
+{{define "content"}}
+<header class="page-head">
+  <div>
+    <h1>{{t "security.title"}}</h1>
+    <p class="muted">{{t "security.lead" .Days}}</p>
+  </div>
+  <div class="actions"><a class="btn" href="{{.Base}}/settings/members">{{t "members.title"}}</a></div>
+</header>
+
+<div class="table-wrap">
+<table class="grid">
+  <thead><tr><th>{{t "security.at"}}</th><th>{{t "security.event"}}</th><th>{{t "security.who"}}</th><th>{{t "security.whom"}}</th><th>{{t "security.address"}}</th></tr></thead>
+  <tbody>
+  {{range .Entries}}
+  <tr>
+    <td>{{.At}}</td>
+    <td>{{.Event}}{{if .Detail}} <span class="muted">{{.Detail}}</span>{{end}}</td>
+    <td>{{or .Actor "—"}}</td>
+    <td>{{or .Target "—"}}</td>
+    <td>{{or .Address "—"}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{if .Next}}<nav class="pager" aria-label="{{t "list.pages"}}"><a class="btn" href="{{.Next}}">{{t "list.next"}} →</a></nav>{{end}}
+{{end}}

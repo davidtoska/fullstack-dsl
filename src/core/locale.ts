@@ -1,3 +1,5 @@
+import { own } from "./naming.ts";
+
 /**
  * Localization primitives.
  *
@@ -29,11 +31,11 @@ export function resolveText(value: LocalizedText, locale: string, fallback = "en
   if (typeof value === "string") {
     return value;
   }
-  const direct = value[locale];
+  const direct = own(value, locale);
   if (direct !== undefined) {
     return direct;
   }
-  const fb = value[fallback];
+  const fb = own(value, fallback);
   if (fb !== undefined) {
     return fb;
   }

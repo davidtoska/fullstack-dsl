@@ -1,4 +1,6 @@
 import type { AggregateExpr, Expr } from "../../core/expr.ts";
+import { comparedAs, divide, type FieldPlaces } from "../sql/decimals.ts";
+import { withStoredMoments } from "../sql/schema.ts";
 
 /**
  * Compiles specification expressions to SQLite expressions.
@@ -20,6 +22,16 @@ export class NotCompilable extends Error {}
 export interface ExprEnv {
   /** SQL for a field of the record; `accessor` selects one half of a money value. */
   readonly self?: (path: readonly string[], accessor?: "moneyAmount" | "moneyCurrency") => string;
+  /**
+   * How a field holds a number, when it does: as one, or as text because it
+   * has more digits than SQLite counts exactly. Text has to be converted
+   * before it is compared, since SQLite puts "9" after "10".
+   */
+  readonly number?: (scope: "self" | "input", path: readonly string[]) => "number" | "text" | undefined;
+  /** How many decimals a field has: 0 for whole numbers, nothing for floats and what is no number. */
+  readonly places?: (scope: "self" | "input", path: readonly string[]) => number | undefined;
+  /** The kind of type a field has. */
+  readonly type?: (scope: "self" | "input", path: readonly string[]) => string | undefined;
   /** SQL for a value submitted with the request. */
   readonly input?: (path: readonly string[]) => string;
   /**
@@ -51,7 +63,17 @@ function literal(value: unknown): string {
   }
 }
 
+const DECIMAL_LITERAL = /^-?\d+(\.\d+)?$/;
+const ARITHMETIC = new Set(["add", "sub", "mul", "div", "mod"]);
+const COMPARISONS = new Set(["eq", "neq", "lt", "lte", "gt", "gte"]);
+
 const SELF_DELIMITED = new Set(["length", "lower", "upper", "trim", "abs", "moneyAmount", "moneyCurrency"]);
+
+/** The decimals of a field an expression names, or measures over a relation. */
+export const fieldPlaces = (env: ExprEnv): FieldPlaces => (x) => {
+  if (x.kind === "aggregate") return x.field === undefined ? undefined : env.places?.("self", [x.relation, x.field]);
+  return x.scope === "self" || x.scope === "input" ? env.places?.(x.scope, x.path) : undefined;
+};
 
 export function compileExpr(expr: Expr<unknown>, env: ExprEnv): string {
   const term = (x: Expr<unknown>): string => {
@@ -69,7 +91,48 @@ export function compileExpr(expr: Expr<unknown>, env: ExprEnv): string {
     return atomic ? sql : `(${sql})`;
   };
 
-  const go = (x: Expr<unknown>): string => {
+  const heldAs = (x: Expr<unknown>): "number" | "text" | undefined =>
+    x.kind === "field" && (x.scope === "self" || x.scope === "input") ? env.number?.(x.scope, x.path) : undefined;
+
+  const isNumber = (x: Expr<unknown>): boolean => {
+    switch (x.kind) {
+      case "literal":
+        return typeof x.value === "number";
+      case "field":
+        return heldAs(x) !== undefined;
+      case "unary":
+        return x.op === "neg" || x.op === "abs" || x.op === "length" || x.op === "moneyAmount";
+      case "binary":
+        return ARITHMETIC.has(x.op);
+      case "if":
+        return isNumber(x.then) || isNumber(x.else);
+      case "coalesce":
+        return x.values.some(isNumber);
+      case "aggregate":
+        return x.op === "count" || x.op === "sum" || (x.field !== undefined && (env.number?.("self", [x.relation, x.field]) !== undefined));
+      default:
+        return false;
+    }
+  };
+
+  /** An operand that is counted with: what is held or written as text becomes a number. */
+  const numeric = (x: Expr<unknown>): string => {
+    switch (x.kind) {
+      case "literal":
+        return typeof x.value === "string" && DECIMAL_LITERAL.test(x.value) ? String(Number(x.value)) : term(x);
+      case "field":
+        return heldAs(x) === "text" ? `CAST(${go(x)} AS REAL)` : term(x);
+      case "if":
+        return `CASE WHEN ${go(x.condition)} THEN ${numeric(x.then)} ELSE ${numeric(x.else)} END`;
+      case "coalesce":
+        return `COALESCE(${x.values.map(numeric).join(", ")})`;
+      default:
+        return term(x);
+    }
+  };
+
+  const go = (given: Expr<unknown>): string => {
+    const x = withStoredMoments(given, (field) => (field.scope === "self" || field.scope === "input" ? env.type?.(field.scope, field.path) : undefined));
     switch (x.kind) {
       case "literal":
         return literal(x.value);
@@ -96,7 +159,7 @@ export function compileExpr(expr: Expr<unknown>, env: ExprEnv): string {
           case "not":
             return `NOT ${term(x.operand)}`;
           case "neg":
-            return `-${term(x.operand)}`;
+            return `-${numeric(x.operand)}`;
           case "isNull":
             return `${term(x.operand)} IS NULL`;
           case "isNotNull":
@@ -105,8 +168,9 @@ export function compileExpr(expr: Expr<unknown>, env: ExprEnv): string {
           case "lower":
           case "upper":
           case "trim":
-          case "abs":
             return `${x.op}(${go(x.operand)})`;
+          case "abs":
+            return `abs(${numeric(x.operand)})`;
           case "moneyAmount":
           case "moneyCurrency":
             if (x.operand.kind !== "field" || x.operand.scope !== "self" || !env.self) {
@@ -121,14 +185,23 @@ export function compileExpr(expr: Expr<unknown>, env: ExprEnv): string {
             throw new NotCompilable("it tests membership in a list that is not a literal");
           }
           const items = x.right.value as readonly unknown[];
-          return items.length === 0 ? "0" : `${term(x.left)} IN (${items.map(literal).join(", ")})`;
+          if (items.length === 0) return "0";
+          const side = isNumber(x.left) ? numeric : term;
+          const round = comparedAs([x.left, ...items.map((value) => ({ kind: "literal" as const, value }))], fieldPlaces(env));
+          return `${round === undefined ? side(x.left) : round(x.left, side(x.left))} IN (${items.map((value) => side({ kind: "literal", value })).join(", ")})`;
         }
         const isNull = (side: Expr<unknown>): boolean => side.kind === "literal" && side.value === null;
         if ((x.op === "eq" || x.op === "neq") && (isNull(x.left) || isNull(x.right))) {
           return `${term(isNull(x.left) ? x.right : x.left)} IS ${x.op === "eq" ? "" : "NOT "}NULL`;
         }
-        const left = term(x.left);
-        const right = term(x.right);
+        const counted = ARITHMETIC.has(x.op) || (COMPARISONS.has(x.op) && (isNumber(x.left) || isNumber(x.right)));
+        const round = COMPARISONS.has(x.op) ? comparedAs([x.left, x.right], fieldPlaces(env)) : undefined;
+        const operand = (side: Expr<unknown>): string => {
+          const sql = counted ? numeric(side) : term(side);
+          return round === undefined ? sql : round(side, sql);
+        };
+        const left = operand(x.left);
+        const right = operand(x.right);
         switch (x.op) {
           case "eq":
             return `${left} = ${right}`;
@@ -149,7 +222,7 @@ export function compileExpr(expr: Expr<unknown>, env: ExprEnv): string {
           case "mul":
             return `${left} * ${right}`;
           case "div":
-            return `${left} / ${right}`;
+            return divide(x, fieldPlaces(env), operand);
           case "mod":
             return `${left} % ${right}`;
           case "contains":

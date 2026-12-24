@@ -28,7 +28,7 @@ test("invoicing reference spec validates cleanly and compiles to deterministic I
 
   assert.equal(res1.warnings.length, 0);
   assert.equal(res1.ir.contentHash, res2.ir.contentHash);
-  assert.equal(res1.ir.irVersion, "0.2.0");
+  assert.equal(res1.ir.irVersion, "0.3.0");
 
   // Ensure IR round-trips cleanly through pure JSON with zero functions or undefineds
   const roundTripped = JSON.parse(stableStringify(res1.ir)) as AppIR;

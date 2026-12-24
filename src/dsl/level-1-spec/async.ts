@@ -59,7 +59,8 @@ export interface EmailTemplateDef {
   readonly description?: LocalizedText;
 }
 
-export type ExternalPortKind = "email" | "webhook" | "storage" | "payment" | "oidc" | "sms" | "custom";
+export const EXTERNAL_PORT_KINDS = ["email", "webhook", "storage", "payment", "oidc", "sms", "custom"] as const;
+export type ExternalPortKind = (typeof EXTERNAL_PORT_KINDS)[number];
 
 export interface ExternalPortDef {
   readonly kind: "externalPort";

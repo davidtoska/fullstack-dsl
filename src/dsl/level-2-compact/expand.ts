@@ -1,24 +1,25 @@
 import type { AuthoringLayer } from "../../core/origins.ts";
-import { error, type Diagnostic } from "../../core/diagnostics.ts";
+import { error, warning, type Diagnostic } from "../../core/diagnostics.ts";
 import { e } from "../../core/expr.ts";
 import { resolveText, type I18nConfig, type LocalizedText } from "../../core/locale.ts";
-import { camelCase, closestMatch, kebabCase, pascalCase, pluralize, splitWords } from "../../core/naming.ts";
-import { defineEnum, f, type EnumDef, type FieldDef } from "../../core/types.ts";
+import { camelCase, closestMatch, isAddress, kebabCase, own, pascalCase, pluralize, splitWords } from "../../core/naming.ts";
+import { defineEnum, f, isHidden, type EnumDef, type FieldDef, type TypeDescriptor } from "../../core/types.ts";
 import { op, type OperationDef } from "../level-1-spec/api.ts";
 import type { AppSpec } from "../level-1-spec/app.ts";
 import { dto, type DtoDef } from "../level-1-spec/dto.ts";
-import type { EntityDef, EntityTrait } from "../level-1-spec/entity.ts";
+import type { EntityDef, EntityTrait, RelationDef } from "../level-1-spec/entity.ts";
 import type { StateMachineDef } from "../level-1-spec/logic.ts";
 import type { AccessScope, FieldAccessDef, PermissionDef, RoleDef, RowPolicyDef, TenancyConfig } from "../level-1-spec/security.ts";
 import { view, type ColumnDef, type DetailSectionDef, type FieldPresentation, type FormFieldLayoutDef, type FormSectionDef, type NavGroupDef, type NavItemDef, type RouteDef, type ViewDef } from "../level-1-spec/view.ts";
-import type { CompactApp, CompactEntity, CompactVerb, DetailFieldDef, SectionBreak } from "./types.ts";
+import { displayFieldOf, withAutoScreens } from "./auto.ts";
+import type { CompactApp, CompactEntity, CompactRelated, CompactVerb, DetailFieldDef, SectionBreak } from "./types.ts";
 
 /**
  * Writes a compact specification out as an ordinary one.
  *
  * Nothing here decides anything a reader of the compact form could not see in
  * it: every name and every screen follows from a rule stated in `types.ts`
- * and in the README. For each part it writes, the expansion records what it
+ * and in docs/level-2.md. For each part it writes, the expansion records what it
  * was written from, so that a problem found later is reported there.
  */
 
@@ -66,6 +67,8 @@ const PHRASES: Readonly<Record<string, Phrases>> = {
   },
 };
 const ENGLISH = PHRASES["en"] as Phrases;
+/** "en-GB" is served by "en". */
+const phrasesFor = (locale: string): Phrases | undefined => own(PHRASES, locale) ?? own(PHRASES, locale.split("-")[0] ?? "");
 
 /** "Ticket" -> "ticket", but "API key" stays as it is. */
 const inSentence = (label: string): string => (/^[A-Z][a-z]/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label);
@@ -87,21 +90,81 @@ const isSection = (entry: unknown): entry is SectionBreak => typeof entry === "o
 
 const ROW_OPERATIONS = ["read", "create", "update", "delete"] as const;
 
-export function expandCompactApp(app: CompactApp): Expansion {
+/** One warning for all of them. The plural is not made up: the rules of English would be wrong for other languages, and for "equipment". */
+export function pluralLabelMissing(entities: Readonly<Record<string, CompactEntity>>, listed: readonly string[], locale: string): readonly Diagnostic[] {
+  const names = listed.filter((name) => own(entities, name)?.pluralLabel === undefined);
+  const [first] = names;
+  if (first === undefined) return [];
+  const label = resolveText(own(entities, first)?.label ?? first, locale);
+  const suggestion = locale.startsWith("en") && !label.endsWith("s") ? pluralize(label) : "...";
+  return [
+    warning(
+      "PLURAL_LABEL_MISSING",
+      "entities",
+      `The heading of a list and its place in the menu use the plural, which ${names.map((name) => `"${name}"`).join(", ")} ${names.length > 1 ? "do" : "does"} not have; they say "${label}"${names.length > 1 ? " and so on" : ""}.`,
+      `Write it beside the label, for example on "${first}": pluralLabel: "${suggestion}".`,
+    ),
+  ];
+}
+
+export function expandCompactApp(source: CompactApp): Expansion {
+  // Screens left to the conventions are written out first; from here on nothing tells them apart but where a problem is reported.
+  const automatic = new Map<string, string>();
+  const app: CompactApp = {
+    ...source,
+    entities: Object.fromEntries(
+      Object.entries(source.entities).map(([name, entity]) => {
+        if ((entity.screens ?? source.screens) !== "auto" || own(entity.access, "read") === undefined) return [name, entity];
+        for (const part of ["list", "detail", "form"] as const) {
+          if (entity[part] === undefined) automatic.set(`entities.${name}.${part}`, entity.screens !== undefined ? `entities.${name}.screens` : "screens");
+        }
+        return [name, withAutoScreens(entity, own(entity.access, "write") !== undefined)];
+      }),
+    ),
+  };
   const i18n: I18nConfig = app.i18n ?? { defaultLocale: "en", supportedLocales: ["en"] };
   const origins = new Map<string, string>();
   const diagnostics: Diagnostic[] = [];
   /** `to` ending in "…" keeps whatever follows `from` in a path; without it, everything below `from` is reported at `to`. */
-  const from = (generated: string, authored: string): void => void origins.set(generated, authored);
+  const from = (generated: string, authored: string): void => {
+    const [part = ""] = /^entities\.[^.]+\.(?:list|detail|form)(?![^.[])/.exec(authored) ?? [];
+    origins.set(generated, automatic.get(part) ?? authored);
+  };
+  /** Two entities that come to the same derived name would overwrite each other without a word. Each pair is reported once. */
+  const collided = new Set<string>();
+  const collide = (first: string, second: string, what: string, hint: string, at = `entities.${second}`): void => {
+    const pair = [first, second].sort().join(" ");
+    if (collided.has(pair)) return;
+    collided.add(pair);
+    diagnostics.push(error("COMPACT_NAME_COLLISION", at, first === second ? `"${first}" comes to ${what} twice.` : `"${second}" and "${first}" both come to ${what}.`, hint));
+  };
+  const makers = new Map<string, { readonly entity: string; readonly from: string }>();
+  /** Notes what a name was derived from, and reports a name that is already taken. */
+  const claim = (kind: string, name: string, entity: string, authored: string): void => {
+    const maker = makers.get(`${kind} ${name}`);
+    if (maker === undefined) makers.set(`${kind} ${name}`, { entity, from: authored });
+    else if (maker.from !== authored) collide(maker.entity, entity, `the ${kind} "${name}"`, "Rename one of them.", authored);
+  };
 
   // One text per supported language, or a plain string when there is only one.
   const say = (make: (phrases: Phrases, locale: string) => string): LocalizedText => {
     const locales = i18n.supportedLocales.length > 0 ? i18n.supportedLocales : [i18n.defaultLocale];
     const [only] = locales;
-    if (locales.length === 1 && only !== undefined) return make(PHRASES[only] ?? ENGLISH, only);
-    return Object.fromEntries(locales.map((locale) => [locale, make(PHRASES[locale] ?? ENGLISH, locale)]));
+    if (locales.length === 1 && only !== undefined) return make(phrasesFor(only) ?? ENGLISH, only);
+    return Object.fromEntries(locales.map((locale) => [locale, make(phrasesFor(locale) ?? ENGLISH, locale)]));
   };
   const read = (value: LocalizedText, locale: string): string => resolveText(value, locale, i18n.fallbackLocale ?? i18n.defaultLocale);
+
+  const foreign = i18n.supportedLocales.filter((locale) => phrasesFor(locale) === undefined);
+  if (foreign.length > 0) {
+    diagnostics.push(
+      warning(
+        "BUILTIN_TEXT_NOT_TRANSLATED",
+        "i18n.supportedLocales",
+        `The words this level writes itself, such as "Edit" and "Details", are given in ${Object.keys(PHRASES).map((locale) => `"${locale}"`).join(" and ")}; in ${foreign.map((locale) => `"${locale}"`).join(", ")} they are English.`,
+      ),
+    );
+  }
 
   const tenancy: TenancyConfig = typeof app.tenancy === "string" ? { mode: app.tenancy } : app.tenancy;
   const multiTenant = tenancy.mode !== "single";
@@ -112,12 +175,16 @@ export function expandCompactApp(app: CompactApp): Expansion {
     readonly name: string;
     readonly source: CompactEntity;
     readonly path: string;
+    /** The related lists that can be shown; what is wrong with the others is reported. */
+    readonly related: readonly { readonly list: CompactRelated; readonly at: string; readonly relation: RelationDef; readonly target: string }[];
     /** `ticket`: prefix of permissions, views and routes. */
     readonly one: string;
     /** `tickets`: the resource operation and the list route. */
     readonly many: string;
     readonly label: LocalizedText;
     readonly plural: LocalizedText;
+    /** The field a record is known by, given or chosen. */
+    readonly display: string | undefined;
     readonly verbs: Readonly<Record<string, CompactVerb>>;
     readonly readable: boolean;
     readonly writable: boolean;
@@ -129,30 +196,86 @@ export function expandCompactApp(app: CompactApp): Expansion {
   }
 
   const facts = new Map<string, Facts>();
+  const readableEntity = (name: string): boolean => own(own(app.entities, name)?.access ?? {}, "read") !== undefined;
   for (const [name, source] of Object.entries(app.entities)) {
-    const one = lowerFirst(name);
-    const many = source.resource ?? pluralize(one);
-    const verbs = source.access ?? {};
+    const related: Facts["related"][number][] = [];
+    source.related?.forEach((list, i) => {
+      const at = `entities.${name}.related[${i}]`;
+      const relation = own(source.relations ?? {}, list.relation);
+      if (relation === undefined) {
+        const known = closestMatch(list.relation, Object.keys(source.relations ?? {}));
+        const declared = Object.keys(source.relations ?? {});
+        diagnostics.push(
+          error(
+            "UNKNOWN_RELATION",
+            `${at}.relation`,
+            `"${list.relation}" is not a relation of "${name}".`,
+            known !== undefined ? `Did you mean "${known}"?` : declared.length > 0 ? `"${name}" has: ${declared.join(", ")}.` : `Declare it first: relations: { ${list.relation}: { kind: "hasMany", target: "...", foreignKey: "..." } }.`,
+          ),
+        );
+      } else if (own(app.entities, relation.target) !== undefined && !readableEntity(relation.target)) {
+        diagnostics.push(error("COMPACT_RELATED_WITHOUT_ACCESS", at, `The list shows "${relation.target}", which nobody can be let in to read.`, `Give "${relation.target}" access: { read: true }.`));
+      } else if (own(app.entities, relation.target) !== undefined) {
+        related.push({ list, at, relation, target: relation.target });
+      }
+    });
+    // Everything derived is named after these two, so what is wrong is said here, and a stand-in keeps the rest apart.
+    let one = lowerFirst(name);
+    const twin = [...facts.values()].find((other) => other.one.toLowerCase() === one.toLowerCase());
+    if (twin !== undefined) {
+      collide(twin.name, name, `the name "${one}" for their permissions and pages`, "Rename one of them: names that differ only in the size of a letter are not kept apart.");
+      one = `${one}${facts.size + 1}`;
+    }
+    let many = source.resource ?? pluralize(one);
+    const rival = [...facts.values()].find((other) => other.many.toLowerCase() === many.toLowerCase());
+    if (rival !== undefined) {
+      collide(rival.name, name, `the resource "${many}", which is the address in the API and of the list`, `Give one of them a resource of its own, for example on "${name}": resource: "${pluralize(lowerFirst(name)) === many ? `other${pascalCase(many)}` : pluralize(lowerFirst(name))}".`, source.resource !== undefined ? `entities.${name}.resource` : undefined);
+      many = `${many}${facts.size + 1}`;
+    }
+    // Without a prototype, so that a verb is there only when it was written.
+    const verbs: Readonly<Record<string, CompactVerb>> = Object.assign(Object.create(null), source.access);
     const readable = verbs["read"] !== undefined;
     const writable = verbs["write"] !== undefined;
+    // A record is changed at an address of its own, and the address holds one value.
+    const unaddressed = readable && writable && source.form !== undefined && source.update !== false && source.primaryKey?.kind === "composite";
+    if (unaddressed) {
+      diagnostics.push(
+        error(
+          "COMPACT_COMPOSITE_KEY_WITH_FORM",
+          `entities.${name}.primaryKey`,
+          `"${name}" is identified by several fields together, so a single record has no address its form could be opened at.`,
+          "Leave primaryKey out and keep the combination unique with indexes: [{ fields: [...], unique: true }], or say update: false if records are only added and removed.",
+        ),
+      );
+    }
     facts.set(name, {
       name,
       source,
       path: `entities.${name}`,
+      related,
       one,
       many,
       label: source.label,
       plural: source.pluralLabel ?? source.label,
+      display: displayFieldOf(source),
       verbs,
       readable,
       writable,
       hasList: readable && source.list !== undefined,
       hasDetail: readable && (source.detail !== undefined || (source.related?.length ?? 0) > 0),
-      hasForm: readable && writable && source.form !== undefined && (source.create !== false || source.update !== false),
+      hasForm: readable && writable && !unaddressed && source.form !== undefined && (source.create !== false || source.update !== false),
       stateField: source.lifecycle !== undefined ? (source.lifecycle.field ?? "status") : undefined,
       machine: source.lifecycle !== undefined ? `${name}Lifecycle` : undefined,
     });
   }
+  diagnostics.push(...pluralLabelMissing(app.entities, [...facts.values()].filter((entity) => entity.hasList).map((entity) => entity.name), i18n.defaultLocale));
+  /** What a record is found by in an address: the type of its key, through any records the key is made of. */
+  const keyType = (name: string, seen: readonly string[] = []): TypeDescriptor | undefined => {
+    const primaryKey = own(app.entities, name)?.primaryKey;
+    if (primaryKey?.kind === "autoincrement") return f.int().type;
+    const type = primaryKey?.kind === "natural" ? own(own(app.entities, name)?.fields, primaryKey.field)?.type : undefined;
+    return type?.kind === "ref" && !seen.includes(name) ? keyType(type.entity, [...seen, name]) : type;
+  };
   /** A verb that is guarded by another verb's permission names it as "Entity.verb". */
   const borrowed = (declared: CompactVerb | undefined): declared is `${string}.${string}` => typeof declared === "string";
   /** The permission behind a verb: its own, or the one it points at, however many steps away. */
@@ -191,9 +314,13 @@ export function expandCompactApp(app: CompactApp): Expansion {
     if (multiTenant && !traits.includes("tenantScoped") && !traits.includes("sharedAcrossTenants")) traits.unshift("tenantScoped");
 
     const fields: Record<string, FieldDef> = { ...source.fields };
-    if (lifecycle !== undefined && entity.stateField !== undefined && fields[entity.stateField] === undefined) {
+    const stated = entity.stateField !== undefined ? own(fields, entity.stateField) : undefined;
+    // A field of the author's own is moved by the transitions alone too, like the one that is written here.
+    if (entity.stateField !== undefined && stated !== undefined && stated.readOnly !== true) fields[entity.stateField] = { ...stated, readOnly: true };
+    if (lifecycle !== undefined && entity.stateField !== undefined && stated === undefined) {
       const enumName = `${name}${pascalCase(entity.stateField)}`;
-      if (enums[enumName] === undefined) {
+      if (app.enums === undefined || !Object.hasOwn(app.enums, enumName)) claim("enum", enumName, name, `${path}.lifecycle`);
+      if (own(enums, enumName) === undefined) {
         enums[enumName] = defineEnum(
           Object.entries(lifecycle.states).map(([value, state]) =>
             given({ value, label: state.label, description: state.description, tone: state.tone }),
@@ -204,7 +331,8 @@ export function expandCompactApp(app: CompactApp): Expansion {
       fields[entity.stateField] = f.enum(enumName, {
         label: entity.stateField === "status" ? say((p) => p.status) : humanize(entity.stateField),
         required: true,
-        default: lifecycle.initial,
+        // One that is no state is reported at `initial`; here another stands in for it, so that it is not reported twice.
+        default: Object.hasOwn(lifecycle.states, lifecycle.initial) ? lifecycle.initial : (Object.keys(lifecycle.states)[0] ?? lifecycle.initial),
         readOnly: true,
         filterable: true,
         sortable: true,
@@ -231,9 +359,10 @@ export function expandCompactApp(app: CompactApp): Expansion {
       sequences: source.sequences,
       stateMachine: entity.machine,
       stateField: entity.stateField,
-      displayField: source.displayField,
+      displayField: entity.display,
     });
-    const field = (fieldName: string): FieldDef | undefined => fields[fieldName];
+    if (source.displayField === undefined) from(`${path}.displayField`, path);
+    const field = (fieldName: string): FieldDef | undefined => own(fields, fieldName);
 
     // -- Lifecycle -----------------------------------------------------------
 
@@ -253,6 +382,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
         let inputDto = transition.inputDto;
         if (transition.input !== undefined) {
           inputDto = `${pascalCase(action)}${name}`;
+          claim("DTO", inputDto, name, authored);
           dtos[inputDto] = dto.define({ direction: "write", fields: transition.input });
           from(`dtos.${inputDto}`, `${authored}.input`);
           from(`dtos.${inputDto}.fields`, `${authored}.input…`);
@@ -297,6 +427,9 @@ export function expandCompactApp(app: CompactApp): Expansion {
         });
       });
 
+      // All transitions stand beside the states, so a state that is reached and never left is final without saying so.
+      const reached = new Set(Object.values(lifecycle.transitions).map((transition) => transition.to));
+      const left = new Set(Object.values(lifecycle.transitions).flatMap((transition) => transition.from));
       stateMachines[entity.machine] = {
         kind: "stateMachine",
         entity: name,
@@ -307,7 +440,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
             label: state.label,
             description: state.description,
             tone: state.tone,
-            terminal: state.terminal,
+            terminal: state.terminal ?? (reached.has(stateName) && !left.has(stateName) ? true : undefined),
             lockFields: state.lockFields,
             readOnlyRecord: state.readOnlyRecord,
           }),
@@ -393,6 +526,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
       rowPolicies.push({ entity: name, operations: rule.on, rule: rule.rule });
     });
 
+    const guarded: Record<string, FieldAccessDef> = {};
     for (const [fieldName, asked] of Object.entries(source.fieldAccess ?? {})) {
       const at = `${path}.fieldAccess.${fieldName}`;
       const given_: { read?: string; write?: string } = {};
@@ -415,17 +549,18 @@ export function expandCompactApp(app: CompactApp): Expansion {
         given_[how] = permission(entity, verb);
         from(`security.fieldAccess.${name}.${fieldName}.${how}`, `${at}.${how}`);
       }
-      (fieldAccess[name] ??= {})[fieldName] = given_;
+      if (Object.keys(given_).length > 0) guarded[fieldName] = given_;
     }
+    if (Object.keys(guarded).length > 0) fieldAccess[name] = guarded;
 
     if (!entity.readable) {
-      for (const part of ["list", "detail", "form", "related"] as const) {
-        if (source[part] !== undefined && source.access === undefined) {
+      for (const part of ["list", "detail", "form", "related", "screens"] as const) {
+        if (source[part] !== undefined && source[part] !== "written" && source.access === undefined) {
           diagnostics.push(
             error(
               "COMPACT_SCREEN_WITHOUT_ACCESS",
               `${path}.${part}`,
-              `"${name}" has a ${part} but no access, so nobody could be let in to see it.`,
+              `"${name}" has ${part === "screens" ? "screens" : `a ${part}`} but no access, so nobody could be let in to see it.`,
               "Say who may read it: access: { read: true } and a role that is granted it.",
             ),
           );
@@ -456,26 +591,29 @@ export function expandCompactApp(app: CompactApp): Expansion {
 
     // What may never be read back: secrets and write-only fields.
     const hidden = Object.entries(fields)
-      .filter(([, def]) => def.writeOnly === true || def.privacy === "secret")
+      .filter(([, def]) => isHidden(def))
       .map(([fieldName]) => fieldName);
     const readDto = { sourceEntity: name, direction: "read" as const, includeMeta: true, ...(hidden.length > 0 ? { omit: hidden } : {}) };
+    claim("DTO", `${name}Read`, name, path);
     dtos[`${name}Read`] = dto.fromEntity(readDto);
     from(`dtos.${name}Read`, path);
 
     // A related list is read through the record's own DTO, so the record's page gets one that carries them.
-    const related = source.related ?? [];
+    const { related } = entity;
     let detailDto = `${name}Read`;
     if (related.length > 0) {
       detailDto = `${name}Detail`;
+      claim("DTO", detailDto, name, path);
       dtos[detailDto] = dto.fromEntity({
         ...readDto,
-        include: Object.fromEntries(related.map((list) => [list.relation, { dto: `${source.relations?.[list.relation]?.target ?? ""}Read`, maxItems: 200 }])),
+        include: Object.fromEntries(related.map(({ list, target }) => [list.relation, { dto: `${target}Read`, maxItems: 200 }])),
       });
       from(`dtos.${detailDto}`, `${path}.related`);
-      related.forEach((list, i) => from(`dtos.${detailDto}.include.${list.relation}`, `${path}.related[${i}]`));
+      related.forEach(({ list, at }) => from(`dtos.${detailDto}.include.${list.relation}`, at));
     }
 
     if (creatable || updatable) {
+      claim("DTO", `${name}Write`, name, path);
       dtos[`${name}Write`] = dto.fromEntity({
         sourceEntity: name,
         direction: "write",
@@ -543,7 +681,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
 
     const column = (owner: Facts, ownerFields: Readonly<Record<string, FieldDef>>, entry: string | ColumnDef): ColumnDef => {
       const fieldName = typeof entry === "string" ? entry : entry.field;
-      const def = ownerFields[fieldName];
+      const def = own(ownerFields, fieldName);
       const presentation = shown(owner, fieldName, def);
       const target = def?.type.kind === "ref" ? facts.get(def.type.entity) : undefined;
       return {
@@ -566,7 +704,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
             field: fieldName,
             presentation: "select",
             ...(target?.readable === true ? { lookupOperation: target.many } : {}),
-            ...(target?.source.displayField !== undefined ? { lookupLabelField: target.source.displayField } : {}),
+            ...(target?.display !== undefined ? { lookupLabelField: target.display } : {}),
             span: "half",
             ...stated,
           };
@@ -585,12 +723,17 @@ export function expandCompactApp(app: CompactApp): Expansion {
       }
     };
 
-    const id = { id: f.string({ required: true }) };
+    const type = keyType(name);
+    const id = { id: type === undefined || type.kind === "string" ? f.string({ required: true }) : { ...f.string({ required: true }), type } };
     // The field a route's `:id` stands for: the natural key when there is one.
-    const key = source.primaryKey?.kind === "natural" ? source.primaryKey.field : "id";
+    const key = source.primaryKey?.kind === "natural" ? source.primaryKey.field : source.primaryKey?.kind === "composite" ? (source.primaryKey.fields[0] ?? "id") : "id";
     const firstColumn = source.list?.[0];
-    const title = source.displayField ?? (typeof firstColumn === "string" ? firstColumn : (firstColumn?.field ?? key));
+    const title = entity.display ?? (typeof firstColumn === "string" ? firstColumn : (firstColumn?.field ?? key));
     const record = { id: e.field(key) };
+
+    // Below "/" and "/shop/" stand "/new" and "/shop/new". What is wrong with the address of the list is said there, and not once more for each page below it.
+    const address = source.path === undefined ? `/${kebabCase(many)}` : source.path.replace(/(?<=[^/])\/$/, "");
+    const base = !isAddress(address) && source.list !== undefined ? `/${kebabCase(many)}` : address === "/" ? "" : address;
 
     // -- List ----------------------------------------------------------------
 
@@ -627,19 +770,19 @@ export function expandCompactApp(app: CompactApp): Expansion {
           : {}),
         ...(source.empty !== undefined ? { emptyState: source.empty } : {}),
       });
-      routes[many] = { path: source.path ?? `/${kebabCase(many)}`, view: `${one}List`, permission: readPermission };
+      claim("page", many, name, path);
+      routes[many] = { path: address, view: `${one}List`, permission: readPermission };
       from(`ui.routes.${many}`, path);
       from(`ui.routes.${many}.path`, `${path}.path`);
       if (source.menu !== false) menuItems.set(name, { label: entity.plural, route: many, permission: readPermission });
     }
-    const base = source.path ?? `/${kebabCase(many)}`;
 
     // -- The record's own page -----------------------------------------------
 
     if (entity.hasDetail) {
       const detailPath = `ui.views.${one}Detail`;
       from(detailPath, `${path}.detail`);
-      from(`${detailPath}.titleField`, `${path}.${source.displayField !== undefined ? "displayField" : "list[0]"}`);
+      from(`${detailPath}.titleField`, `${path}.${source.displayField !== undefined ? "displayField" : source.list !== undefined ? "list[0]" : "detail"}`);
       from(`${detailPath}.subtitleField`, `${path}.subtitle`);
       from(`${detailPath}.stateMachine`, `${path}.lifecycle`);
       from(`${detailPath}.statusField`, `${path}.lifecycle.field`);
@@ -669,20 +812,19 @@ export function expandCompactApp(app: CompactApp): Expansion {
         section.fields.push({ field: fieldName, ...(presentation !== undefined ? { presentation } : {}), ...(typeof entry === "string" ? {} : entry) });
       });
 
-      const lists = related.map((list, i): DetailSectionDef => {
-        const relation = source.relations?.[list.relation];
-        const target = relation !== undefined ? facts.get(relation.target) : undefined;
+      const lists = related.map(({ list, at: authored, relation, target: targetName }, i): DetailSectionDef => {
+        const target = facts.get(targetName);
         const at = `${detailPath}.sections[${sections.length + i}]`;
-        from(at, `${path}.related[${i}]`);
-        from(`${at}.source`, `${path}.related[${i}].relation`);
-        list.columns.forEach((entry, c) => from(`${at}.columns[${c}]`, `${path}.related[${i}].columns[${c}]${typeof entry === "string" ? "" : "…"}`));
+        from(at, authored);
+        from(`${at}.source`, `${authored}.relation`);
+        list.columns.forEach((entry, c) => from(`${at}.columns[${c}]`, `${authored}.columns[${c}]${typeof entry === "string" ? "" : "…"}`));
         return {
           id: list.relation,
-          title: list.title ?? relation?.label ?? target?.plural ?? humanize(list.relation),
+          title: list.title ?? relation.label ?? target?.plural ?? humanize(list.relation),
           kind: "relatedList",
           source: list.relation,
           columns: list.columns.map((entry, c) => {
-            const shownAs = target !== undefined ? column(target, entities[target.name]?.fields ?? target.source.fields, entry) : typeof entry === "string" ? { field: entry } : entry;
+            const shownAs = target !== undefined ? column(target, own(entities, target.name)?.fields ?? target.source.fields, entry) : typeof entry === "string" ? { field: entry } : entry;
             return c === 0 && target?.hasDetail === true ? { ...shownAs, linkToRoute: route(target, "Detail") } : shownAs;
           }),
         };
@@ -733,6 +875,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
           ...(traits.includes("auditable") ? [{ id: "history", title: say((phrases) => phrases.history), kind: "history" } as const] : []),
         ],
       });
+      claim("page", route(entity, "Detail"), name, path);
       routes[route(entity, "Detail")] = { path: `${base}/:id`, view: `${one}Detail`, params: id, permission: readPermission };
       from(`ui.routes.${route(entity, "Detail")}`, `${path}.detail`);
     }
@@ -768,10 +911,12 @@ export function expandCompactApp(app: CompactApp): Expansion {
         sections: sections as readonly FormSectionDef[],
       });
       if (creatable) {
+        claim("page", route(entity, "New"), name, path);
         routes[route(entity, "New")] = { path: `${base}/new`, view: `${one}Form`, permission: writePermission };
         from(`ui.routes.${route(entity, "New")}`, `${path}.form`);
       }
       if (updatable) {
+        claim("page", route(entity, "Edit"), name, path);
         routes[route(entity, "Edit")] = { path: `${base}/:id/edit`, view: `${one}Form`, params: id, permission: writePermission };
         from(`ui.routes.${route(entity, "Edit")}`, `${path}.form`);
       }
@@ -844,7 +989,7 @@ export function expandCompactApp(app: CompactApp): Expansion {
   const item = (entry: string, at: string): NavItemDef | undefined => {
     const derived = menuItems.get(entry);
     if (derived !== undefined) return derived;
-    const given_ = allRoutes[entry];
+    const given_ = own(allRoutes, entry);
     if (given_ !== undefined) return given<NavItemDef>({ label: given_.title ?? humanize(entry), route: entry, permission: given_.permission });
     const known = closestMatch(entry, [...menuItems.keys(), ...Object.keys(extra.routes ?? {})]);
     diagnostics.push(
@@ -880,11 +1025,12 @@ export function expandCompactApp(app: CompactApp): Expansion {
   from("ui.navigation", "menu");
 
   const home = app.home !== undefined ? facts.get(app.home) : [...facts.values()].find((entity) => entity.hasList);
-  if (app.home !== undefined && home?.hasList !== true && allRoutes[app.home] === undefined) {
+  if (app.home !== undefined && home?.hasList !== true && own(allRoutes, app.home) === undefined) {
     const known = closestMatch(app.home, [...facts.keys()]);
     diagnostics.push(error("COMPACT_UNKNOWN_HOME", "home", `The start page is "${app.home}", which is neither an entity with a list nor a route.`, known !== undefined ? `Did you mean "${known}"?` : undefined));
   }
-  const defaultRoute = home?.hasList === true ? home.many : (app.home ?? Object.keys(allRoutes)[0] ?? "");
+  // One that is unknown has been reported; the first route stands in for it so that it is not reported again.
+  const defaultRoute = home?.hasList === true ? home.many : app.home !== undefined && own(allRoutes, app.home) !== undefined ? app.home : (Object.keys(allRoutes)[0] ?? "");
   from("ui.defaultRoute", "home");
 
   // -- What was written in the ordinary format -------------------------------
@@ -936,9 +1082,19 @@ export function expandCompactApp(app: CompactApp): Expansion {
 
   // Advice the validator gives in terms of the ordinary format, said the compact way.
   const rephrase = (diagnostic: Diagnostic): Diagnostic => {
+    // With no page at all there is no start page either, and the missing list is what the author can do something about.
+    if (diagnostic.code === "UNKNOWN_ROUTE" && diagnostic.path === "home" && Object.keys(allRoutes).length === 0) {
+      return {
+        ...diagnostic,
+        code: "COMPACT_NO_START_PAGE",
+        path: "entities",
+        message: "There is no page to start on: no entity has a list.",
+        hint: 'Give an entity access: { read: true } and a list: ["name"], or screens: "auto" for the screens that follow from its fields.',
+      };
+    }
     if (diagnostic.code === "SCOPE_NOT_ENFORCEABLE") {
       const [, roleName, entityName, verb] = /^roles\.([^.]+)\.can\.([^.]+)\.([^.]+)$/.exec(diagnostic.path) ?? [];
-      const reach = roleName !== undefined && entityName !== undefined && verb !== undefined ? app.roles[roleName]?.can?.[entityName]?.[verb] : undefined;
+      const reach = roleName !== undefined && entityName !== undefined && verb !== undefined ? own(own(own(app.roles, roleName)?.can, entityName), verb) : undefined;
       if (entityName === undefined || typeof reach !== "string") return diagnostic;
       const key = reach === "own" ? "owner" : reach;
       return {
@@ -949,11 +1105,29 @@ export function expandCompactApp(app: CompactApp): Expansion {
             : `Say on "${entityName}" which field decides it: scope: { ${key}: "<field>" }. Otherwise grant a reach it can decide.`,
       };
     }
-    if (diagnostic.code === "UNKNOWN_VIEW_FIELD" && /^entities\.[^.]+\.form\[/.test(diagnostic.path) && diagnostic.hint?.startsWith("Did you mean") !== true) {
-      return { ...diagnostic, hint: "A form takes the fields the entity declares itself, except those marked readOnly." };
+    // A screen reads through a DTO nobody wrote here; what the author knows is the entity.
+    const [, written = "", shown = ""] = diagnostic.code === "UNKNOWN_VIEW_FIELD" ? (/^"(.+)" is not a field of DTO "(\w+?)(?:Read|Detail|Write)"\.$/.exec(diagnostic.message) ?? []) : [];
+    if (facts.has(shown) && !/^entities\.[^.]+\.form\b/.test(diagnostic.path)) {
+      const held = own(facts.get(shown)?.source.fields ?? {}, written);
+      return {
+        ...diagnostic,
+        message: held !== undefined ? `"${written}" of "${shown}" cannot be shown: it is ${held.privacy === "secret" ? "secret" : "write-only"}, and never read back.` : `"${written}" is not a field of "${shown}".`,
+        hint: held !== undefined ? "Leave it out here." : diagnostic.hint?.startsWith("Did you mean") === true ? diagnostic.hint : `Add it to entities.${shown}.fields, or leave it out here.`,
+      };
     }
+    if (facts.has(shown) && /^entities\.[^.]+\.form\[/.test(diagnostic.path)) {
+      return {
+        ...diagnostic,
+        message: `"${written}" is not a field of "${shown}" that a form can set.`,
+        hint: diagnostic.hint?.startsWith("Did you mean") === true ? diagnostic.hint : "A form takes the fields the entity declares itself, except those marked readOnly.",
+      };
+    }
+    const [, uncollected, writes = ""] = diagnostic.code === "FORM_MISSING_REQUIRED_FIELD" ? (/^Form never collects "(.+)", which "(\w+)Write" requires\.$/.exec(diagnostic.message) ?? []) : [];
+    if (uncollected !== undefined && facts.has(writes)) return { ...diagnostic, message: `The form never asks for "${uncollected}", which "${writes}" requires.`, hint: "Add it to the form, or give the field a default." };
+    const [, unsorted] = diagnostic.code === "UNKNOWN_FIELD" ? (/^defaultSort field "(.+)" does not exist\.$/.exec(diagnostic.message) ?? []) : [];
+    if (unsorted !== undefined) return { ...diagnostic, message: `The list is sorted by "${unsorted}", which is not a field.` };
     return diagnostic;
   };
 
-  return { spec, layer: { name: "compact", origins, diagnostics, rephrase } };
+  return { spec, layer: { name: "compact", origins, diagnostics, rephrase, source } };
 }

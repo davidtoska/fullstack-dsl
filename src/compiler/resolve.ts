@@ -1,7 +1,8 @@
+import { error, type Diagnostic } from "../core/diagnostics.ts";
 import type { Expr } from "../core/expr.ts";
 import type { LocalizedText } from "../core/locale.ts";
-import { kebabCase } from "../core/naming.ts";
-import { field, t, type FieldDef, type FieldMap, type TypeDescriptor } from "../core/types.ts";
+import { kebabCase, own } from "../core/naming.ts";
+import { field, isHidden, t, type FieldDef, type FieldMap, type TypeDescriptor } from "../core/types.ts";
 import type {
   AuthRequirement,
   CommandOperationDef,
@@ -16,7 +17,7 @@ import type {
 } from "../dsl/level-1-spec/api.ts";
 import type { AppSpec } from "../dsl/level-1-spec/app.ts";
 import type { DtoDirection, ProjectedDtoDef, StandaloneDtoDef } from "../dsl/level-1-spec/dto.ts";
-import type { EntityDef } from "../dsl/level-1-spec/entity.ts";
+import type { DeleteBehavior, EntityDef } from "../dsl/level-1-spec/entity.ts";
 import type { AccessScope } from "../dsl/level-1-spec/security.ts";
 
 /**
@@ -139,10 +140,12 @@ export function resolveEntity(name: string, entity: EntityDef): ResolvedEntity {
     add(trailing, "archivedBy", "archivable", actorRef({ nullable: true, readOnly: true }));
   }
 
+  // A record's history, and what refers to it, are filed under its key: one that people choose is chosen once.
+  const chosen = pk.kind === "natural" ? pk.field : undefined;
   const declared: ResolvedField[] = Object.entries(entity.fields).map(([fieldName, def]) => ({
     name: fieldName,
     origin: "declared",
-    def,
+    def: fieldName === chosen && def.immutable !== true ? { ...def, immutable: true } : def,
   }));
 
   const stateField = entity.stateMachine !== undefined ? (entity.stateField ?? "status") : undefined;
@@ -154,6 +157,45 @@ export function resolveEntity(name: string, entity: EntityDef): ResolvedEntity {
     ...(entity.stateMachine !== undefined ? { stateMachine: entity.stateMachine } : {}),
     ...(stateField !== undefined ? { stateField } : {}),
   };
+}
+
+/**
+ * What happens to the rows that point at a deleted record. It belongs to the
+ * reference (`f.ref(..., { onDelete })`), and may be written on a relation
+ * instead, on either side; there is still only one foreign key, so the two
+ * must not disagree. Keyed by `Entity.field`; only what relations add.
+ */
+export function resolveDeleteRules(spec: AppSpec): { readonly rules: ReadonlyMap<string, DeleteBehavior>; readonly problems: readonly Diagnostic[] } {
+  const rules = new Map<string, DeleteBehavior>();
+  const problems: Diagnostic[] = [];
+  for (const [entityName, entity] of Object.entries(spec.entities)) {
+    for (const [relationName, relation] of Object.entries(entity.relations ?? {})) {
+      const { onDelete } = relation;
+      const holder = relation.kind === "belongsTo" ? entityName : relation.kind === "manyToMany" ? relation.through : relation.target;
+      const def = holder !== undefined ? own(own(spec.entities, holder)?.fields, relation.foreignKey) : undefined;
+      if (onDelete === undefined || def?.type.kind !== "ref") continue;
+      const field = `${holder}.${relation.foreignKey}`;
+      const path = `entities.${entityName}.relations.${relationName}.onDelete`;
+      const known = def.type.onDelete ?? rules.get(field);
+      if (known !== undefined && known !== onDelete) {
+        const by = def.type.onDelete !== undefined ? "the field itself" : "another relation over it";
+        problems.push(
+          error(
+            "RELATION_ON_DELETE_CONFLICT",
+            path,
+            `Relation "${relationName}" of "${entityName}" says onDelete "${onDelete}", but ${by} says "${known}" for "${field}". They are the same foreign key.`,
+            `Say it once: onDelete on the field "${field}", and nothing on the relations.`,
+          ),
+        );
+      } else if (def.type.onDelete === undefined && onDelete === "setNull" && isAlwaysPresent(def)) {
+        problems.push(
+          error("SET_NULL_ON_REQUIRED_REF", path, `Relation "${relationName}" uses onDelete "setNull", but "${field}" can never be null.`, 'Mark the field nullable, or use onDelete "restrict" / "cascade".'),
+        );
+      }
+      rules.set(field, known ?? onDelete);
+    }
+  }
+  return { rules, problems };
 }
 
 export function findField(entity: ResolvedEntity | undefined, name: string): ResolvedField | undefined {
@@ -288,11 +330,14 @@ function resolveProjectedDto(
   dto: ProjectedDtoDef,
   entities: Readonly<Record<string, ResolvedEntity>>,
 ): ResolvedDto {
-  const entity = entities[dto.sourceEntity];
+  const entity = own(entities, dto.sourceEntity);
   const requireVersion = dto.requireVersion === true;
   if (!entity) {
     return { name, kind: "projected", direction: dto.direction, sourceEntity: dto.sourceEntity, requireVersion, fields: [] };
   }
+
+  /** The state follows the lifecycle: only a transition moves it, with the permission that asks for. */
+  const serverManaged = (f: ResolvedField): boolean => f.def.readOnly === true || f.def.computed !== undefined || f.name === entity.stateField;
 
   // 1. Base selection of entity fields.
   let selected: string[];
@@ -303,7 +348,7 @@ function resolveProjectedDto(
     selected = entity.fields
       .filter((f) => f.origin === "declared" && !omitted.has(f.name))
       // Server-managed fields are never accepted in pure write inputs.
-      .filter((f) => !(dto.direction === "write" && (f.def.readOnly === true || f.def.computed !== undefined)))
+      .filter((f) => !(dto.direction === "write" && serverManaged(f)))
       .map((f) => f.name);
   }
 
@@ -321,7 +366,7 @@ function resolveProjectedDto(
     seen.add(fieldName);
     const resolved = findField(entity, fieldName);
     if (!resolved) continue;
-    const wireName = dto.rename?.[fieldName] ?? fieldName;
+    const wireName = own(dto.rename, fieldName) ?? fieldName;
     if (fieldName === "version" && requireVersion && dto.direction !== "read") {
       // Echoed back by the caller rather than managed by the server, and demanded
       // per operation (see `ResolvedAction.requireVersion`), never by the shape itself.
@@ -346,9 +391,9 @@ function resolveProjectedDto(
   for (const [fieldName, def] of Object.entries(dto.extraFields ?? {})) {
     fields.push(valueField(fieldName, "extra", def, dto.direction));
   }
-  const sourceEntity = spec.entities[dto.sourceEntity];
+  const sourceEntity = own(spec.entities, dto.sourceEntity);
   for (const [relationName, include] of Object.entries(dto.include ?? {})) {
-    const relation = sourceEntity?.relations?.[relationName];
+    const relation = own(sourceEntity?.relations, relationName);
     const many = relation?.kind === "hasMany" || relation?.kind === "manyToMany";
     const foreignKey = relation?.kind === "belongsTo" ? findField(entity, relation.foreignKey) : undefined;
     fields.push({
@@ -505,7 +550,7 @@ function bindHttp(
 function withPathParams(path: string, declared: FieldMap | undefined): FieldMap {
   const params: Record<string, FieldDef> = { ...(declared ?? {}) };
   for (const name of pathParamNames(path)) {
-    params[name] ??= field(t.string(), { required: true });
+    if (!Object.hasOwn(params, name)) params[name] = field(t.string(), { required: true });
   }
   return params;
 }
@@ -586,8 +631,8 @@ function resourceActions(
   entities: Readonly<Record<string, ResolvedEntity>>,
   dtos: Readonly<Record<string, ResolvedDto>>,
 ): ResolvedAction[] {
-  const entityDef = spec.entities[op.entity];
-  const entity = entities[op.entity];
+  const entityDef = own(spec.entities, op.entity);
+  const entity = own(entities, op.entity);
   const features = resourceFeatures(op, entityDef);
   const base = op.basePath ?? `/api/${kebabCase(opName)}`;
 
@@ -604,13 +649,15 @@ function resourceActions(
   const common = { operation: opName, entity: op.entity };
   const detail: PayloadShape = { kind: "dto", dto: op.detailDto, cardinality: "one" };
 
-  const declared = (entity?.fields ?? []).filter((f) => f.def.writeOnly !== true);
+  // What is never read back cannot be asked about either: a filter, an order or a search would tell it letter by letter.
+  const declared = (entity?.fields ?? []).filter((f) => !isHidden(f.def));
+  const readable = new Set(declared.map((f) => f.name));
   const listing: ListingCapabilities = {
     pagination: op.pagination ?? DEFAULT_PAGINATION,
     filterable: declared.filter((f) => f.def.filterable === true && isScalarFilter(f.def)).map((f) => f.name),
     sortable: declared.filter((f) => f.def.sortable === true).map((f) => f.name),
     searchable:
-      (entityDef?.fullText?.length ?? 0) > 0 || Object.values(entityDef?.fields ?? {}).some((f) => f.searchable === true),
+      entityDef?.fullText?.some((index) => index.fields.some((name) => readable.has(name))) === true || declared.some((f) => f.def.searchable === true),
     ...(op.defaultSort !== undefined ? { defaultSort: op.defaultSort } : {}),
   };
 
@@ -669,7 +716,7 @@ function resourceActions(
         successStatus: 200,
         input: { kind: "dto", dto: op.updateDto, cardinality: "one" },
         output: detail,
-        requireVersion: dtos[op.updateDto]?.requireVersion ?? false,
+        requireVersion: own(dtos, op.updateDto)?.requireVersion ?? false,
       }),
     );
   }
@@ -705,7 +752,7 @@ function resourceActions(
     );
   }
   const machineName = entityDef?.stateMachine;
-  const machine = machineName !== undefined ? spec.stateMachines?.[machineName] : undefined;
+  const machine = machineName !== undefined ? own(spec.stateMachines, machineName) : undefined;
   if (features.transitions && machineName !== undefined && machine) {
     for (const transition of machine.transitions) {
       actions.push(
@@ -909,6 +956,8 @@ export interface ResolvedRowAccess {
   readonly scopeFields: Readonly<Partial<Record<RowScope, string>>>;
   /** Predicates over the record and the actor that must hold as well (all of them). */
   readonly rules: readonly Expr<boolean>[];
+  /** For each rule, the index in `security.rowPolicies` of the policy it came from. */
+  readonly policies: readonly number[];
 }
 
 /**
@@ -945,10 +994,12 @@ export interface ResolvedFieldAccess {
 export function resolveFieldAccess(spec: AppSpec): ResolvedSecurity["fieldAccess"] {
   const out: Record<string, Record<string, ResolvedFieldAccess>> = {};
   for (const [entity, fields] of Object.entries(spec.security.fieldAccess ?? {})) {
+    const found: Record<string, ResolvedFieldAccess> = {};
     for (const [name, { read, write }] of Object.entries(fields)) {
       if (read === undefined && write === undefined) continue;
-      (out[entity] ??= {})[name] = { ...(read !== undefined ? { read } : {}), ...(write !== undefined ? { write } : {}) };
+      found[name] = { ...(read !== undefined ? { read } : {}), ...(write !== undefined ? { write } : {}) };
     }
+    if (Object.keys(found).length > 0) out[entity] = found;
   }
   return out;
 }
@@ -956,12 +1007,12 @@ export function resolveFieldAccess(spec: AppSpec): ResolvedSecurity["fieldAccess
 /** What the entity field behind a DTO's property asks for; empty when it follows the record. */
 export function dtoFieldAccess(security: Pick<ResolvedSecurity, "fieldAccess">, dto: Pick<ResolvedDto, "sourceEntity">, field: ResolvedDtoField): ResolvedFieldAccess {
   if (dto.sourceEntity === undefined || field.source === undefined || (field.origin !== "field" && field.origin !== "meta")) return {};
-  return security.fieldAccess[dto.sourceEntity]?.[field.source] ?? {};
+  return own(own(security.fieldAccess, dto.sourceEntity), field.source) ?? {};
 }
 
 /** Whether a role may see a field, or set it. */
 export function mayUseField(role: Pick<ResolvedRole, "grants">, access: ResolvedFieldAccess, how: "read" | "write"): boolean {
-  const held = (permission: string | undefined): boolean => permission === undefined || role.grants[permission] !== undefined;
+  const held = (permission: string | undefined): boolean => permission === undefined || own(role.grants, permission) !== undefined;
   return held(access.read) && (how === "read" || held(access.write));
 }
 
@@ -973,7 +1024,7 @@ export function resolveRoles(spec: AppSpec): Record<string, ResolvedRole> {
     const wildcard = role.grants["*"];
     const grants: Record<string, AccessScope> = {};
     for (const permission of permissions) {
-      const grant = role.grants[permission] ?? wildcard;
+      const grant = own(role.grants, permission) ?? wildcard;
       if (grant !== undefined) grants[permission] = scopeOf(grant);
     }
     out[name] = { name, isAdmin: role.isAdmin === true, grants };
@@ -1001,15 +1052,18 @@ export function resolveRowAccess(
       // The `owned` trait decides the `own` scope everywhere; row policies add to or override it per operation.
       const scopeFields: Partial<Record<RowScope, string>> = ownerField !== undefined ? { own: ownerField } : {};
       const rules: Expr<boolean>[] = [];
-      for (const policy of policies) {
+      const from: number[] = [];
+      for (const [index, policy] of policies.entries()) {
         if (policy.entity !== entity.name || !policy.operations.includes(operation)) continue;
         const mapping = policy.scopeMapping;
         if (mapping?.ownerField !== undefined) scopeFields.own = mapping.ownerField;
         if (mapping?.teamField !== undefined) scopeFields.team = mapping.teamField;
         if (mapping?.departmentField !== undefined) scopeFields.department = mapping.departmentField;
-        if (policy.rule !== undefined) rules.push(policy.rule);
+        if (policy.rule === undefined) continue;
+        rules.push(policy.rule);
+        from.push(index);
       }
-      operations[operation] = { scopeFields, rules };
+      operations[operation] = { scopeFields, rules, policies: from };
     }
     out[entity.name] = {
       entity: entity.name,
@@ -1030,7 +1084,7 @@ export function scopeTargetEntity(resolved: Pick<ResolvedModel, "entities" | "se
   const targets = new Set<string>();
   let opaque = false;
   for (const access of Object.values(resolved.security.rowAccess)) {
-    const entity = resolved.entities[access.entity];
+    const entity = own(resolved.entities, access.entity);
     for (const operation of ROW_OPERATIONS) {
       const fieldName = access.operations[operation].scopeFields[scope];
       if (fieldName === undefined) continue;
@@ -1060,7 +1114,7 @@ export function roleScopeFor(role: ResolvedRole, action: ResolvedAction): Access
     case "expression":
       return "expression";
     case "permission":
-      return role.grants[action.auth.permission];
+      return own(role.grants, action.auth.permission);
   }
 }
 
@@ -1089,6 +1143,11 @@ export interface ResolvedModel {
   readonly dtos: Readonly<Record<string, ResolvedDto>>;
   readonly actions: readonly ResolvedAction[];
   readonly security: ResolvedSecurity;
+  /** Names in the order the author wrote them, for people to read. The document itself sorts its keys. */
+  readonly order: {
+    readonly roles: readonly string[];
+    readonly limits: readonly string[];
+  };
 }
 
 export function resolveStructs(spec: AppSpec): Record<string, ResolvedStruct> {
@@ -1108,9 +1167,18 @@ export function resolveStructs(spec: AppSpec): Record<string, ResolvedStruct> {
 }
 
 export function resolveEntities(spec: AppSpec): Record<string, ResolvedEntity> {
+  const { rules } = resolveDeleteRules(spec);
   const out: Record<string, ResolvedEntity> = {};
   for (const [name, entity] of Object.entries(spec.entities)) {
-    out[name] = resolveEntity(name, entity);
+    const resolved = resolveEntity(name, entity);
+    const initial = own(spec.stateMachines, entity.stateMachine ?? "")?.initial;
+    const fields = resolved.fields.map((f): ResolvedField => {
+      // Nobody can send the state of a new record, so it begins where the lifecycle does.
+      if (f.name === resolved.stateField && f.def.default === undefined && initial !== undefined) return { ...f, def: { ...f.def, default: initial } };
+      const onDelete = rules.get(`${name}.${f.name}`);
+      return onDelete === undefined || f.def.type.kind !== "ref" ? f : { ...f, def: { ...f.def, type: { ...f.def.type, onDelete } } };
+    });
+    out[name] = { ...resolved, fields };
   }
   return out;
 }
@@ -1158,6 +1226,9 @@ export function resolveActions(
 }
 
 export function resolveModel(spec: AppSpec): ResolvedModel {
+  const { tenancy, roles } = spec.security;
+  // The validator says this first. Resolved all the same, an unknown mode would leave the tenants in one table with nothing between them.
+  if (!["single", "sharedSchema", "databasePerTenant"].includes(tenancy.mode)) throw new Error(`Unknown tenancy mode "${tenancy.mode}".`);
   const entities = resolveEntities(spec);
   const dtos = resolveDtos(spec, entities);
   return {
@@ -1166,6 +1237,7 @@ export function resolveModel(spec: AppSpec): ResolvedModel {
     dtos,
     actions: resolveActions(spec, entities, dtos),
     security: resolveSecurity(spec, entities),
+    order: { roles: Object.keys(roles), limits: Object.keys(tenancy.limits ?? {}) },
   };
 }
 
@@ -1178,7 +1250,7 @@ export function operationDto(
   operation: string,
   role: "list" | "detail" | "create" | "update",
 ): string | undefined {
-  const op = spec.operations[operation];
+  const op = own(spec.operations, operation);
   if (!op) return undefined;
   switch (op.kind) {
     case "resource":
@@ -1196,7 +1268,7 @@ export function operationDto(
 
 /** Entity an operation is bound to, if any. */
 export function operationEntity(spec: AppSpec, operation: string): string | undefined {
-  const op = spec.operations[operation];
+  const op = own(spec.operations, operation);
   if (!op) return undefined;
   switch (op.kind) {
     case "resource":

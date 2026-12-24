@@ -47,29 +47,31 @@ export interface ActionTriggerDef {
 // Presentation Hints (semantic, not CSS)
 // ---------------------------------------------------------------------------
 
-export type FieldPresentation =
-  | "auto"
-  | "text"
-  | "multiline"
-  | "markdown"
-  | "number"
-  | "currency"
-  | "percentage"
-  | "badge"
-  | "date"
-  | "datetime"
-  | "relativeTime"
-  | "boolean"
-  | "email"
-  | "link"
-  | "avatar"
-  | "select"
-  | "combobox"
-  | "radio"
-  | "checkbox"
-  | "switch"
-  | "fileUpload"
-  | "entityLink";
+export const FIELD_PRESENTATIONS = [
+  "auto",
+  "text",
+  "multiline",
+  "markdown",
+  "number",
+  "currency",
+  "percentage",
+  "badge",
+  "date",
+  "datetime",
+  "relativeTime",
+  "boolean",
+  "email",
+  "link",
+  "avatar",
+  "select",
+  "combobox",
+  "radio",
+  "checkbox",
+  "switch",
+  "fileUpload",
+  "entityLink",
+] as const;
+export type FieldPresentation = (typeof FIELD_PRESENTATIONS)[number];
 
 export interface ColumnDef {
   readonly field: string;

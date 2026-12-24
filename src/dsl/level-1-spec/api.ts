@@ -18,15 +18,17 @@ export type AuthRequirement =
   | { readonly kind: "permission"; readonly permission: string; readonly featureFlag?: string }
   | { readonly kind: "expression"; readonly rule: Expr<boolean> };
 
-export type ErrorCategory =
-  | "validation"    // e.g. HTTP 422
-  | "conflict"      // e.g. HTTP 409 (optimistic concurrency / invalid transition)
-  | "unauthorized"  // e.g. HTTP 401
-  | "forbidden"     // e.g. HTTP 403
-  | "notFound"      // e.g. HTTP 404
-  | "rateLimited"   // e.g. HTTP 429
-  | "domainRule"    // e.g. HTTP 400 / 422
-  | "unavailable";  // e.g. HTTP 503
+export const ERROR_CATEGORIES = [
+  "validation", // e.g. HTTP 422
+  "conflict", // e.g. HTTP 409 (optimistic concurrency / invalid transition)
+  "unauthorized", // e.g. HTTP 401
+  "forbidden", // e.g. HTTP 403
+  "notFound", // e.g. HTTP 404
+  "rateLimited", // e.g. HTTP 429
+  "domainRule", // e.g. HTTP 400 / 422
+  "unavailable", // e.g. HTTP 503
+] as const;
+export type ErrorCategory = (typeof ERROR_CATEGORIES)[number];
 
 export interface DomainErrorDef {
   readonly code: string;

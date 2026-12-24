@@ -1,0 +1,156 @@
+# fullstack-dsl
+
+> Describe an application once, in TypeScript. The compiler checks the description and generates a SQLite schema, an OpenAPI contract and a running Go server with pages, sign-in, roles and tenants. Change the description, never the generated files.
+
+## Choose a level
+
+- Level 3, `defineFeatureApp`: finished features (contacts, organizations, deals, tasks, notes) plus your own with `defineFeature`. Start here when one of them fits.
+- Level 2, `defineCompactApp`: entities you describe. Permissions, API, pages and routes follow.
+- Level 1, `defineApp`: everything written out. Only for what level 2 lacks, and then under `extend`, not for the whole app.
+- One server with several clients: `defineCompactServer/Client/System`, or `defineFeatureServer/Client/System`. At level 2 a client names what it shows, by entity: `screens: { Task: { screens: "auto" } }`, or `{ Task: { list: ["title"] } }`. Only an administrator adds the people of a client that does not admit the administrator.
+
+## The loop
+
+1. `npx fullstack-dsl init my-app --level 3` (or `--level 2`, `--tenants one`, `--system`) writes app.ts and a project.
+2. `npx fullstack-dsl app.ts --check --typecheck --targets ir,sqlite,openapi,go --json`. Without `go` in the list, the Go target is not checked.
+3. Exit code 0: fine. 1: fix the specification. 2: wrong command. 3: the file does not load. 4: a bug in the library. For each entry in `diagnostics`, go to `path` (`entities.Task.list[0]`, or `file` and `line`), read `message`, do what `hint` says. A mistake can be there twice, as a `TYPE_ERROR` from TypeScript and in plainer words from the compiler: read the one with a `hint` first. Fix errors, then warnings. Codes: docs/diagnostics.md.
+4. The same command without `--check --json` writes to `generated/`; start with `cd generated/app && go run .`
+
+`--print compact` and `--print spec` show what a specification expands to.
+
+## Level 3, complete
+
+```ts complete
+import { customizeFeature, defineFeature, defineFeatureApp, f, features } from "fullstack-dsl";
+
+const visits = defineFeature({
+  name: "visits",
+  needs: ["Contact"], // entities of other features that a field refers to
+  entities: {
+    Visit: {
+      label: "Visit",
+      pluralLabel: "Visits",
+      traits: ["timestamps"],
+      fields: {
+        purpose: f.string({ label: "Purpose", required: true, maxLength: 140, searchable: true }),
+        contactId: f.ref("Contact", { label: "Contact", required: true, filterable: true }),
+        day: f.date({ label: "Day", sortable: true }),
+      },
+      access: { read: true, write: true, delete: true },
+      screens: "auto",
+    },
+  },
+  can: { member: { Visit: { read: true, write: true } }, viewer: { Visit: { read: true } } },
+});
+
+export default defineFeatureApp({
+  id: "field-sales",
+  name: "Field sales",
+  locales: ["en"], // the first is the language of the app
+  tenants: "many", // or "one": a single organisation
+  features: [
+    customizeFeature(features.contacts(), { entities: { Contact: { dropFields: ["phone"] } } }),
+    features.tasks({ about: "Contact" }),
+    visits,
+  ],
+});
+```
+
+Roles are `admin` (everything), `member` and `viewer`; add more under `roles`.
+
+## Level 2, complete
+
+```ts complete
+import { defineCompactApp, defineEnum, e, f } from "fullstack-dsl";
+
+export default defineCompactApp({
+  app: { id: "helpdesk", name: "Helpdesk", version: "0.1.0" },
+  tenancy: { mode: "sharedSchema", allowSelfServiceSignup: true }, // or "single"
+  enums: {
+    Priority: defineEnum([
+      { value: "normal", label: "Normal" },
+      { value: "urgent", label: "Urgent", tone: "danger" },
+    ]),
+  },
+  entities: {
+    Customer: {
+      label: "Customer",
+      pluralLabel: "Customers",
+      fields: { name: f.string({ label: "Name", required: true, maxLength: 120, searchable: true }) },
+      relations: { tickets: { kind: "hasMany", target: "Ticket", foreignKey: "customerId" } },
+      access: { read: true, write: true },
+      list: ["name"],
+      detail: ["name"],
+      related: [{ relation: "tickets", columns: ["subject", "status"] }],
+      form: ["name"],
+    },
+    Ticket: {
+      label: "Ticket",
+      pluralLabel: "Tickets",
+      traits: ["owned", "timestamps", "versioned"],
+      fields: {
+        subject: f.string({ label: "Subject", required: true, maxLength: 140, searchable: true }),
+        customerId: f.ref("Customer", { label: "Customer", required: true, filterable: true }),
+        priority: f.enum("Priority", { label: "Priority", required: true, default: "normal", filterable: true }),
+        hours: f.int({ label: "Hours", min: 0 }),
+        solution: f.text({ label: "Solution", readOnly: true }),
+      },
+      lifecycle: { // adds the field `status`
+        initial: "open",
+        states: { open: { label: "Open", tone: "info" }, solved: { label: "Solved", tone: "success" } },
+        transitions: {
+          solve: {
+            label: "Solve",
+            from: "open",
+            to: "solved",
+            permission: "solve", // a verb of access; without it: write
+            guard: e.gt(e.field("hours"), e.lit(0)),
+            guardMessage: "Write down the hours first.",
+            input: { solution: f.text({ label: "Solution", required: true }) },
+            effects: [{ kind: "setFields", target: "self", values: { solution: e.input("solution") } }],
+          },
+          reopen: { label: "Reopen", from: "solved", to: "open" },
+        },
+      },
+      access: { read: ["own", "all"], write: ["own", "all"], solve: true },
+      list: ["subject", "status", "priority", "customerId", "updatedAt"],
+      filters: ["status", "priority"],
+      sort: { field: "updatedAt", direction: "desc" },
+      detail: ["customerId", "priority", "hours", "solution", "createdAt"],
+      form: ["subject", "customerId", "priority", "hours"],
+    },
+  },
+  roles: {
+    admin: { label: "Administrator", admin: true },
+    agent: { label: "Agent", can: { Customer: { read: true, write: true }, Ticket: { read: "all", write: "own", solve: true } } },
+  },
+});
+```
+
+## Cheat sheet
+
+- Fields: `f.string text int decimal float bool date datetime time duration money email url phone slug uuid enum ref`. Only stored, not on Go pages or in its API: `struct list map json file bytes`. `f.decimal({ precision, scale })` and `f.duration({ unit })` need their options; `f.enum("Name")` and `f.ref("Entity")` take a name.
+- Options of any field: `label required default unique readOnly immutable writeOnly sortable searchable filterable hint placeholder privacy`. The Go target searches text only, so `searchable` is for text. `minLength maxLength pattern` for text, `min max` for numbers and dates, `defaultCurrency minMinor` for money (amounts are in minor units), `onDelete: "restrict" | "cascade" | "setNull"` for ref.
+- Traits and what they add: `timestamps` createdAt createdBy updatedAt updatedBy; `owned` ownerId; `versioned` version, nobody overwrites another's change; `archivable` archive and restore; `auditable` history; `ordered` position; `sharedAcrossTenants` the same rows for all tenants, and whoever may write them writes them for all.
+- Access: a verb is `true`, a list of scopes (`own team department tenant all`), or `"Entity.verb"` to follow another. A role's `can` gives one of the scopes the verb lists, or `true`, which is `"all"` when there are scopes. `own` needs the trait `owned`; `team` needs `scope: { team: "teamId" }`. A role gets nothing it is not given.
+- One field for fewer: `fieldAccess: { price: { read: "manage", write: "manage" } }`, with `manage: true` in `access`. Conditions on rows: `rules: [{ on: ["read"], rule: ... }]`.
+- State options: `label tone terminal lockFields readOnlyRecord`. Transitions also: `requireReason confirm`. Tones: `neutral info success warning danger`.
+- Screens: `screens: "auto"`, or `list filters sort detail subtitle summary related form`. `{ section: "Title" }` starts a section in detail and form. `menu` and `home` on the app name entities.
+- Expressions are data: `e.field e.input e.lit e.list e.eq e.neq e.gt e.gte e.lt e.lte e.and e.or e.not e.isNull e.isNotNull e.inList e.ifElse e.add e.exists e.count e.sum e.hasRole e.ctx.actorId e.ctx.now e.ctx.today e.ctx.isTenantAdmin`.
+- To read through a reference in an expression, declare the way: `relations: { customer: { kind: "belongsTo", target: "Customer", foreignKey: "customerId" } }`, then `e.field("customer", "name")`, one argument for each step.
+- Must hold for every row: `invariants: [{ code: "END_AFTER_START", rule: e.gt(e.field("endsAt"), e.field("startsAt")), message: "...", targetField: "endsAt" }]`. Unique together: `indexes: [{ fields: ["roomId", "startsAt"], unique: true }]`.
+
+## Ten mistakes to avoid
+
+1. A property that does not exist (`columns`, `permissions`, `isAdmin`). Here: `list`, `access`, `admin`.
+2. A plain value or a function as a condition. Write `e.eq(e.field("done"), e.lit(true))`.
+3. `f.enum(["a", "b"])`. Declare it under `enums` with `defineEnum`, then `f.enum("Name")`.
+4. Declaring `status`, `id`, `createdAt`, `ownerId` or `tenantId` as fields. The lifecycle, the key, the traits and the tenancy bring them.
+5. Expecting `access` to let somebody in. It says what can be done; only a role's `can` gives it, with a scope the verb lists.
+6. A scope nothing decides: `own` without `owned`, `team` without `scope`.
+7. A required field that is neither in `form` nor has a `default`.
+8. `related` without a `hasMany` relation, or whose target has no `access.read`.
+9. Texts in one language when several are listed: `{ en: "...", nb: "..." }`. A list also wants `pluralLabel`.
+10. `features.contacts` without parentheses, or a ref out of a feature without `needs`.
+
+More: docs/level-3.md, docs/level-2.md, docs/fields.md, docs/diagnostics.md; docs/systems.md for one server with several clients; docs/security.md for roles, scopes, tenants and plans; docs/go-target.md for what the Go server does not do, and docs/production.md for running it.

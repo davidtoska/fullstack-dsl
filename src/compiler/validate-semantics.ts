@@ -1,9 +1,10 @@
 import { error, warning, type Diagnostic } from "../core/diagnostics.ts";
 import type { Expr } from "../core/expr.ts";
-import { closestMatch } from "../core/naming.ts";
-import type { FieldDef, FieldMap, TypeDescriptor } from "../core/types.ts";
+import { closestMatch, isAddress, own } from "../core/naming.ts";
+import { isHidden, type FieldDef, type FieldMap, type TypeDescriptor } from "../core/types.ts";
 import type { AuthRequirement } from "../dsl/level-1-spec/api.ts";
 import type { AppSpec } from "../dsl/level-1-spec/app.ts";
+import type { EntityDef } from "../dsl/level-1-spec/entity.ts";
 import type { EffectStep } from "../dsl/level-1-spec/logic.ts";
 import type { ActionTarget, ActionTriggerDef, ColumnDef } from "../dsl/level-1-spec/view.ts";
 import {
@@ -12,6 +13,7 @@ import {
   findField,
   isAlwaysPresent,
   resolveActions,
+  resolveDeleteRules,
   resourceFeatures,
   type ResolvedDto,
   type ResolvedEntity,
@@ -94,7 +96,7 @@ export function checkSemantics(
   const fieldTypes =
     (fields: FieldMap | undefined): TypeOf =>
     (key) =>
-      fields?.[key]?.type;
+      own(fields, key)?.type;
   const entityTypes =
     (entityName: string): TypeOf =>
     (key) =>
@@ -118,6 +120,22 @@ export function checkSemantics(
     report(
       error("FIELD_KIND_UNSUPPORTED", path, `"${field.name}" on "${entity.name}" is ${withArticle(field.def.type.kind)} field and cannot be ${use}.`),
     );
+  };
+
+  /** A list that is ordered or narrowed by a value tells what the value is, one question at a time. */
+  const checkNotHidden = (entity: ResolvedEntity | undefined, name: string | undefined, path: string, use: string): void => {
+    const field = name !== undefined ? findField(entity, name) : undefined;
+    if (entity === undefined || field === undefined || !isHidden(field.def)) return;
+    const why = field.def.privacy === "secret" ? "is secret" : "is write-only";
+    report(error("HIDDEN_FIELD_IN_LIST", path, `"${field.name}" on "${entity.name}" ${why}, so records cannot be ${use} it: whoever asks often enough would learn the value.`, "Leave the field out here, or let it be read."));
+  };
+
+  /** What stands for a record is read by everyone who may read something that refers to it. */
+  const checkNotHiddenName = (entity: ResolvedEntity, name: string | undefined, path: string, use: string): void => {
+    const field = name !== undefined ? findField(entity, name) : undefined;
+    if (field === undefined || !isHidden(field.def)) return;
+    const why = field.def.privacy === "secret" ? "is secret" : "is write-only";
+    report(error("HIDDEN_FIELD_AS_NAME", path, `"${field.name}" on "${entity.name}" ${why}, so it cannot be ${use}: everyone who sees a reference to the record would read it.`, "Choose a field that may be read, or let this one be."));
   };
 
   const checkAssignments = (
@@ -371,6 +389,8 @@ export function checkSemantics(
   // 2. Entities
   // -------------------------------------------------------------------------
 
+  resolveDeleteRules(spec).problems.forEach(report);
+  const served = new Set(Object.values(operations).flatMap((operation) => (operation.kind === "resource" ? [operation.entity] : [])));
   for (const [entityName, entity] of Object.entries(spec.entities)) {
     const ePath = `entities.${entityName}`;
     const resolved = entities[entityName];
@@ -381,11 +401,11 @@ export function checkSemantics(
 
     // Trait-materialized fields may not be redeclared.
     const traits = new Set(entity.traits ?? []);
-    const reserved: Record<string, string> = {};
+    const reserved = new Map<string, string>();
     const pkKind = entity.primaryKey?.kind ?? "uuidv7";
-    if (pkKind === "uuidv7" || pkKind === "autoincrement") reserved["id"] = `the "${pkKind}" primary key`;
+    if (pkKind === "uuidv7" || pkKind === "autoincrement") reserved.set("id", `the "${pkKind}" primary key`);
     const reserve = (trait: string, names: readonly string[]): void => {
-      if (traits.has(trait as never)) for (const n of names) reserved[n] = `the "${trait}" trait`;
+      if (traits.has(trait as never)) for (const n of names) reserved.set(n, `the "${trait}" trait`);
     };
     reserve("tenantScoped", ["tenantId"]);
     reserve("owned", ["ownerId"]);
@@ -394,7 +414,7 @@ export function checkSemantics(
     reserve("timestamps", ["createdAt", "createdBy", "updatedAt", "updatedBy"]);
     reserve("archivable", ["archivedAt", "archivedBy"]);
     for (const fieldName of Object.keys(entity.fields)) {
-      const owner = reserved[fieldName];
+      const owner = reserved.get(fieldName);
       if (owner !== undefined) {
         report(
           error(
@@ -436,13 +456,37 @@ export function checkSemantics(
       index.fields.forEach((name, n) => checkFieldKind(resolved, name, ORDERED_KINDS, `${ePath}.indexes[${i}].fields[${n}]`, "indexed")),
     );
     entity.fullText?.forEach((index, i) =>
-      index.fields.forEach((name, n) => checkFieldKind(resolved, name, TEXT_KINDS, `${ePath}.fullText[${i}].fields[${n}]`, "searched as text")),
+      index.fields.forEach((name, n) => {
+        checkFieldKind(resolved, name, TEXT_KINDS, `${ePath}.fullText[${i}].fields[${n}]`, "searched as text");
+        checkNotHidden(resolved, name, `${ePath}.fullText[${i}].fields[${n}]`, "searched by");
+      }),
     );
+    for (const [name, def] of Object.entries(entity.fields)) {
+      const uses = ([["searchable", "searched"], ["sortable", "sorted"], ["filterable", "filtered"]] as const).filter(([option]) => def[option] === true).map(([, use]) => use);
+      if (uses.length > 0) checkNotHidden(resolved, name, `${ePath}.fields.${name}`, `${uses.join(" or ")} by`);
+    }
     checkFieldKind(resolved, entity.displayField, LABEL_KINDS, `${ePath}.displayField`, "shown as the name of a row");
+    checkNotHiddenName(resolved, entity.displayField, `${ePath}.displayField`, "what a record is known by");
+    const names = (name: string): boolean => entity.fields[name] !== undefined && !isHidden(entity.fields[name]);
+    // A generated key tells nobody which record it is. What is called name or title is taken for the name; beyond that somebody has to say.
+    if (entity.displayField === undefined && entity.primaryKey?.kind !== "natural" && !names("name") && !names("title") && served.has(entityName)) {
+      const referrer = Object.entries(spec.entities).find(([, other]) => Object.values(other.fields).some((field) => field.type.kind === "ref" && field.type.entity === entityName));
+      if (referrer !== undefined) {
+        report(
+          warning(
+            "NO_DISPLAY_FIELD",
+            ePath,
+            `"${referrer[0]}" refers to "${entityName}", which has no display field, so lists and dropdowns show its key.`,
+            `Say which field a ${entityName} is known by: displayField: "...".`,
+          ),
+        );
+      }
+    }
     const keyFields =
       entity.primaryKey?.kind === "natural" ? [entity.primaryKey.field] : entity.primaryKey?.kind === "composite" ? entity.primaryKey.fields : [];
     for (const name of keyFields) {
       checkFieldKind(resolved, name, KEY_KINDS, `${ePath}.primaryKey`, "part of a primary key");
+      checkNotHiddenName(resolved, name, `${ePath}.primaryKey`, "part of its key");
       const key = entity.fields[name];
       if (key !== undefined && key.required !== true) {
         report(
@@ -453,6 +497,22 @@ export function checkSemantics(
           ),
         );
       }
+    }
+
+    // A key that refers to a record holds that record's key, which must end in a value.
+    const trail = [entityName];
+    for (let at: string | undefined = entityName; at !== undefined; ) {
+      const holder: EntityDef | undefined = spec.entities[at];
+      const type: TypeDescriptor | undefined = holder?.primaryKey?.kind === "natural" ? holder.fields[holder.primaryKey.field]?.type : undefined;
+      at = type?.kind === "ref" ? type.entity : undefined;
+      if (at === undefined) break;
+      const again = trail.includes(at);
+      trail.push(at);
+      if (!again) continue;
+      if (at === entityName) {
+        report(error("KEY_REFERENCE_CYCLE", `${ePath}.primaryKey`, `The key of "${entityName}" is the key of another record, which leads back to itself: ${trail.join(" -> ")}.`, "One of them must have a key of its own: leave primaryKey out, or name a field that is not a reference."));
+      }
+      break;
     }
 
     entity.invariants?.forEach((invariant, i) => {
@@ -628,7 +688,16 @@ export function checkSemantics(
     if (dto.direction === "write") {
       for (const picked of dto.pick ?? []) {
         const def = findField(entity, picked)?.def;
-        if (def && (def.readOnly === true || def.computed !== undefined)) {
+        if (picked === entity.stateField && def?.readOnly !== true) {
+          report(
+            error(
+              "READONLY_IN_WRITE_DTO",
+              `${dPath}.pick`,
+              `Write DTO "${dtoName}" picks "${picked}", which holds the state of "${dto.sourceEntity}". Written directly, it would go past the transitions and what they ask for.`,
+              "Leave it out: a new record begins in the initial state, and transitions move it from there.",
+            ),
+          );
+        } else if (def && (def.readOnly === true || def.computed !== undefined)) {
           report(
             error(
               "READONLY_IN_WRITE_DTO",
@@ -746,18 +815,42 @@ export function checkSemantics(
         );
       } else if (use !== undefined) {
         checkFieldKind(entity, name, ORDERED_KINDS, path, use);
+        checkNotHidden(entity, name, path, use);
       }
     }
   };
 
+  // The fields some step gives a value. Which entity a step works on is not looked into: this only keeps a warning from being wrong.
+  const assigned = new Set<string>();
+  const collectAssigned = (steps: readonly EffectStep[] | undefined): void =>
+    steps?.forEach((step) => {
+      if (step.kind === "setFields" || step.kind === "createEntity" || step.kind === "updateEntity") for (const name of Object.keys(step.values)) assigned.add(name);
+      if (step.kind === "branch") [step.then, step.else].forEach(collectAssigned);
+    });
+  for (const op of Object.values(operations)) {
+    if (op.kind === "resource") [op.beforeSave, op.afterSave].forEach(collectAssigned);
+    if (op.kind === "command" || op.kind === "webhook") collectAssigned(op.steps);
+  }
+  for (const machine of Object.values(stateMachines)) for (const transition of machine.transitions) collectAssigned(transition.effects);
+  for (const job of Object.values(jobs)) collectAssigned(job.steps);
+
+  const checkAddress = (address: string | undefined, path: string): void => {
+    if (address === undefined || isAddress(address)) return;
+    const better = `/${address.trim().replace(/[?#].*$/, "").split("/").filter((part) => part !== "").map((part) => part.replace(/\s+/g, "-")).join("/")}`;
+    report(error("INVALID_ROUTE_PATH", path, `"${address}" is not an address: it starts with one "/", and has no spaces, "//", "?" or "#".`, `Write "${better}".`));
+  };
+
   for (const [opName, op] of Object.entries(operations)) {
     const oPath = `operations.${opName}`;
+    if (op.kind === "resource") checkAddress(op.basePath, `${oPath}.basePath`);
+    else checkAddress(op.transport?.http?.path, `${oPath}.transport.http.path`);
     switch (op.kind) {
       case "resource": {
         const entityDef = spec.entities[op.entity];
         const entity = entities[op.entity];
         if (!entityDef || !entity) break;
         checkFieldKind(entity, op.defaultSort?.field, ORDERED_KINDS, `${oPath}.defaultSort`, "sorted by");
+        checkNotHidden(entity, op.defaultSort?.field, `${oPath}.defaultSort`, "sorted by");
         const traits = new Set(entityDef.traits ?? []);
         const unsupported = (flag: string, enabled: boolean | undefined, ok: boolean, needs: string): void => {
           if (enabled === true && !ok) {
@@ -772,6 +865,24 @@ export function checkSemantics(
         }
         if (op.enableUpdate === true && op.updateDto === undefined) {
           report(error("RESOURCE_MISSING_DTO", `${oPath}.updateDto`, "enableUpdate requires an updateDto."));
+        }
+
+        if (resourceFeatures(op, entityDef).create) {
+          const stamped = new Set([entityDef.stateField ?? "status", ...(entityDef.sequences ?? []).map((sequence) => sequence.field)]);
+          for (const policy of spec.security.rowPolicies ?? []) {
+            if (policy.entity === op.entity) for (const field of Object.values(policy.scopeMapping ?? {})) stamped.add(field);
+          }
+          for (const [name, def] of Object.entries(entityDef.fields)) {
+            if (def.readOnly !== true || !isAlwaysPresent(def) || def.default !== undefined || def.computed !== undefined || stamped.has(name) || assigned.has(name)) continue;
+            report(
+              warning(
+                "REQUIRED_FIELD_NEVER_SET",
+                `entities.${op.entity}.fields.${name}`,
+                `"${name}" is required but read-only, and nothing gives it a value, so no "${op.entity}" can be created.`,
+                "Give it a default, set it in beforeSave, or take away required or readOnly.",
+              ),
+            );
+          }
         }
 
         for (const [key, dtoName, role] of [
@@ -833,7 +944,7 @@ export function checkSemantics(
               report(
                 warning(
                   "QUERY_PARAM_UNUSED",
-                  op.params?.[name] !== undefined ? `${oPath}.params.${name}` : `${oPath}.transport`,
+                  own(op.params, name) !== undefined ? `${oPath}.params.${name}` : `${oPath}.transport`,
                   `Parameter "${name}" of query "${opName}" is read by neither its filter nor its access rule, so every value gives the same rows.`,
                   `Use e.param("${name}") in defaultWhere, or remove the parameter.`,
                 ),
@@ -943,6 +1054,7 @@ export function checkSemantics(
   const routePaths = new Map<string, string>();
   for (const [routeName, route] of Object.entries(ui.routes)) {
     const rPath = `ui.routes.${routeName}`;
+    checkAddress(route.path, `${rPath}.path`);
     const placeholders = [...route.path.matchAll(ROUTE_PARAM)].map((m) => m[1] ?? "");
     for (const declared of Object.keys(route.params ?? {})) {
       if (!placeholders.includes(declared)) {
@@ -956,7 +1068,7 @@ export function checkSemantics(
       }
     }
     for (const placeholder of placeholders) {
-      if (!route.params?.[placeholder]) {
+      if (!own(route.params, placeholder)) {
         report(
           warning(
             "ROUTE_PARAM_UNDECLARED",
@@ -1025,12 +1137,12 @@ export function checkSemantics(
         if (!route) break;
         const declared = route.params ?? {};
         for (const [name, value] of Object.entries(target.params ?? {})) {
-          if (!declared[name]) {
+          if (own(declared, name) === undefined) {
             report(
               error("UNKNOWN_ROUTE_PARAM", `${path}.params.${name}`, `Route "${target.route}" has no parameter "${name}".`, hint(name, Object.keys(declared))),
             );
           }
-          expr(value, scope, `${path}.params.${name}`, typed(declared[name]?.type, `Parameter "${name}" of route "${target.route}"`));
+          expr(value, scope, `${path}.params.${name}`, typed(own(declared, name)?.type, `Parameter "${name}" of route "${target.route}"`));
         }
         for (const name of requiredKeys(declared)) {
           if (!target.params || !(name in target.params)) {

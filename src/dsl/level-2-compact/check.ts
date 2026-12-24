@@ -26,7 +26,7 @@ import type { CompactApp, CompactEntity, CompactLifecycle, CompactMenuGroup, Com
  * a plain union would be intersected with the name written into `never`, and
  * TypeScript would then reject the whole surrounding object without saying why.
  */
-type OneOf<Allowed> = Allowed | MustBeOneOf<Allowed>;
+export type OneOf<Allowed> = Allowed | MustBeOneOf<Allowed>;
 interface MustBeOneOf<Allowed> {
   readonly "✖ must be one of": Allowed;
 }
@@ -88,12 +88,15 @@ type EnumNames<T> =
 
 // -- Fields -------------------------------------------------------------------
 
-type CheckField<F, T> = F extends { readonly type: { readonly kind: "ref"; readonly entity: infer Target extends string } }
+export type CheckField<F, T> = F extends { readonly type: { readonly kind: "ref"; readonly entity: infer Target extends string } }
   ? string extends Target
     ? F
     : Target extends EntityNames<T>
       ? F
-      : Mistake<`f.ref("${Target}") names no entity of this application`>
+      : // A feature knows only its own entities, and those it says it needs.
+        T extends { readonly needs: unknown }
+        ? Mistake<`f.ref("${Target}") leads out of this feature: add "${Target}" to its needs`>
+        : Mistake<`f.ref("${Target}") names no entity of this application`>
   : F extends { readonly type: { readonly kind: "enum"; readonly enumName: infer Name extends string } }
     ? string extends Name
       ? F
@@ -102,7 +105,7 @@ type CheckField<F, T> = F extends { readonly type: { readonly kind: "ref"; reado
         : Mistake<`f.enum("${Name}") names no enum of this application`>
     : F;
 
-type CheckRelation<R, E, T> = {
+export type CheckRelation<R, E, T> = {
   readonly [K in keyof R]: K extends "target" | "through"
     ? OneOf<EntityNames<T>>
     : K extends "foreignKey"
@@ -150,7 +153,7 @@ type CheckLifecycle<L, E> = {
 // -- Screens ------------------------------------------------------------------
 
 /** A list of field names, long forms and section breaks, each checked for what it is. */
-type CheckItems<Items, Allowed, Long> = {
+export type CheckItems<Items, Allowed, Long> = {
   readonly [I in keyof Items]: Items[I] extends string ? OneOf<Allowed> : Items[I] extends SectionBreak ? Items[I] : Long & { readonly field: OneOf<Allowed> };
 };
 
@@ -169,7 +172,7 @@ type CheckRelatedList<X, E, T> = {
 };
 
 /** Mapped over a parameter of its own, which is what keeps a list a list. */
-type CheckRelatedLists<Items, E, T> = { readonly [I in keyof Items]: CheckRelatedList<Items[I], E, T> };
+export type CheckRelatedLists<Items, E, T> = { readonly [I in keyof Items]: CheckRelatedList<Items[I], E, T> };
 
 type CheckScope<S, E> = {
   readonly [K in keyof S]: K extends "owner" ? OneOf<Own<E> | TraitFields<E>> : K extends "team" | "department" ? OneOf<Own<E>> : Mistake<`"${K & string}" is not a scope; there are owner, team and department`>;
@@ -177,7 +180,7 @@ type CheckScope<S, E> = {
 
 type CheckSort<S, E> = { readonly [K in keyof S]: K extends "field" ? OneOf<Shown<E>> : S[K] };
 
-type CheckEntity<E, T> = {
+export type CheckEntity<E, T> = {
   readonly [K in keyof E]: K extends "fields"
     ? { readonly [N in keyof E[K]]: CheckField<E[K][N], T> }
     : K extends "relations"
@@ -216,7 +219,7 @@ type CheckEntity<E, T> = {
 /** What a role can be granted for a verb: `true`, or one of the scopes the verb is declared with. */
 type Reach<Verb> = Verb extends true ? true : Verb extends readonly (infer Scope)[] ? Scope : Verb extends { readonly scopes: readonly (infer Scope)[] } ? Scope : true;
 
-type CheckCan<Can, T> = {
+export type CheckCan<Can, T> = {
   readonly [N in keyof Can]: N extends EntityNames<T>
     ? {
         readonly [V in keyof Can[N]]: V extends OwnVerbs<Entities<T>[N]>

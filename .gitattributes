@@ -1,0 +1,2 @@
+# The generated application embeds schema.sql and hashes its bytes, so line endings must not depend on the machine.
+* text=auto eol=lf

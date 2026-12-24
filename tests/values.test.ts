@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defineEntity, dto, e, f, op, type AppSpec, type Expr, type FieldDef } from "../src/index.ts";
+import { resolveModel } from "../src/toolkit.ts";
 import { base, diagnose, expectClean, expectDiagnostic, Project, Task, taskFields, taskRelations, taskWith, withApp } from "./helpers.ts";
 
 /**
@@ -136,6 +137,66 @@ test("a default must be a value its own field accepts", () => {
 
   expectClean(withField("rank", f.int({ min: 0, max: 5, default: 5 })));
   expectClean(withField("price", f.money({ defaultCurrency: "NOK", minMinor: 0, default: { amountMinor: 0, currency: "NOK" } })));
+});
+
+test("a date is a day the calendar has", () => {
+  expectDiagnostic(withField("day", f.date({ default: "2026-02-31" })), "INVALID_DEFAULT", "entities.Task.fields.day.default");
+  expectDiagnostic(withField("day", f.date({ min: "2026-02-30" })), "TYPE_RANGE");
+  expectDiagnostic(withField("day", f.date({ max: "2026-04-31" })), "TYPE_RANGE");
+  expectDiagnostic(withField("day", f.datetime({ default: "2025-02-29T12:00:00Z" })), "INVALID_DEFAULT");
+  const after = (day: string): AppSpec => withTask({ fields: { ...taskFields, day: f.date() }, invariants: [{ code: "RULE", rule: e.gt(e.field("day"), e.lit(day)), message: "x" }] });
+  expectDiagnostic(after("2026-02-31"), "EXPR_INVALID_LITERAL");
+
+  expectClean(withField("day", f.date({ min: "2024-02-29", default: "2028-02-29" })));
+  expectClean(after("2026-02-28"));
+});
+
+test("a time of day has no fractions of a second, which nothing else takes either", () => {
+  for (const at of ["12:30:15.5", "12:30:00.000", "24:00"]) {
+    expectDiagnostic(withField("at", f.time({ default: at })), "INVALID_DEFAULT", "entities.Task.fields.at.default");
+    expectDiagnostic(withTask({ fields: { ...taskFields, at: f.time() }, invariants: [{ code: "RULE", rule: e.gt(e.field("at"), e.lit(at)), message: "x" }] }), "EXPR_INVALID_LITERAL");
+  }
+  for (const at of ["09:30", "12:30:15"]) expectClean(withField("at", f.time({ default: at })));
+});
+
+test("a record is not known by what is never read back", () => {
+  for (const hidden of [{ privacy: "secret" }, { writeOnly: true }] as const) {
+    const pin = f.string({ ...hidden, required: true });
+    expectDiagnostic(withTask({ fields: { ...taskFields, pin }, displayField: "pin" }), "HIDDEN_FIELD_AS_NAME", "entities.Task.displayField");
+    expectDiagnostic(withTask({ fields: { ...taskFields, pin }, primaryKey: { kind: "natural", field: "pin" } }), "HIDDEN_FIELD_AS_NAME", "entities.Task.primaryKey");
+  }
+});
+
+test("a list cannot be searched, filtered or sorted by what is never read back", () => {
+  for (const hidden of [{ privacy: "secret" }, { writeOnly: true }] as const) {
+    for (const use of ["searchable", "filterable", "sortable"] as const) {
+      const found = expectDiagnostic(withField("pin", f.string({ ...hidden, [use]: true })), "HIDDEN_FIELD_IN_LIST", "entities.Task.fields.pin");
+      assert.equal(found.severity, "error");
+    }
+    const pin = f.string(hidden);
+    expectDiagnostic(withTask({ fields: { ...taskFields, pin }, fullText: [{ name: "words", fields: ["title", "pin"] }] }), "HIDDEN_FIELD_IN_LIST", "entities.Task.fullText[0].fields[1]");
+    const sorted = withTask({ fields: { ...taskFields, pin } });
+    const { tasks } = base.operations;
+    expectDiagnostic({ ...sorted, operations: { tasks: { ...tasks, defaultSort: { field: "pin", direction: "asc" } } as typeof tasks } }, "HIDDEN_FIELD_IN_LIST", "operations.tasks.defaultSort");
+    const query = (more: object): AppSpec => ({ ...sorted, operations: { ...base.operations, board: op.query({ auth: { kind: "authenticated" }, entity: "Task", outputDto: "TaskRow", cardinality: "list", ...more }) } });
+    expectDiagnostic(query({ filterableFields: ["pin"] }), "HIDDEN_FIELD_IN_LIST", "operations.board.filterableFields");
+    expectDiagnostic(query({ sortableFields: ["pin"] }), "HIDDEN_FIELD_IN_LIST", "operations.board.sortableFields");
+  }
+  // A generator that is handed one all the same finds nothing to ask by.
+  const spec = withField("pin", f.string({ privacy: "secret", searchable: true, filterable: true, sortable: true }));
+  const listing = resolveModel(spec).actions.find((action) => action.id === "tasks.list")?.listing;
+  assert.deepEqual([listing?.filterable.includes("pin"), listing?.sortable.includes("pin")], [false, false]);
+});
+
+test("the field that holds a state is moved by the transitions alone", () => {
+  // At level 1 the field may be written without readOnly and without a default.
+  const open = withTask({ fields: { ...taskFields, status: f.enum("TaskStatus", { required: true }) } });
+  expectClean(open);
+  const { dtos, entities } = resolveModel(open);
+  assert.deepEqual(dtos["TaskWrite"]?.fields.map((field) => field.name).includes("status"), false);
+  assert.equal(entities["Task"]?.fields.find((field) => field.name === "status")?.def.default, "open");
+  const picked: AppSpec = { ...open, dtos: { ...open.dtos, TaskWrite: dto.fromEntity({ sourceEntity: "Task", direction: "write", pick: ["title", "status", "projectId"], requireVersion: true }) } };
+  assert.match(expectDiagnostic(picked, "READONLY_IN_WRITE_DTO", "dtos.TaskWrite.pick").message, /holds the state/);
 });
 
 test("patterns, currencies, time zones, language tags and media types must be real", () => {

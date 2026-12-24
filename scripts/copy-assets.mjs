@@ -1,13 +1,9 @@
 // Copies what the TypeScript compiler leaves behind: the Go runtime the `go`
-// target ships with every application, and the examples' data files.
-import { cpSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+// target ships with every application. Takes the output folder, when it is not dist/.
+import { cpSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const copied = [];
-for (const entry of readdirSync("src", { recursive: true, withFileTypes: true })) {
-  if (!entry.isFile() || entry.name.endsWith(".ts")) continue;
-  const from = join(entry.parentPath, entry.name);
-  cpSync(from, join("dist", from.slice("src".length + 1)));
-  copied.push(from);
-}
-console.log(`Copied ${copied.length} asset(s) to dist.`);
+const runtime = "generators/go/runtime/";
+const root = fileURLToPath(new URL("../", import.meta.url));
+cpSync(join(root, "src", runtime), join(resolve(process.argv[2] ?? join(root, "dist")), runtime), { recursive: true });

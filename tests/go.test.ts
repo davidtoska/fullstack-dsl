@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { e, type AppSpec, type Expr } from "../src/index.ts";
+import { dto, e, f, type AppSpec, type Expr, type FieldMap } from "../src/index.ts";
 import { buildGoApp, compileExpr, goGenerator, NotCompilable, type ExprEnv } from "../src/generators/go/index.ts";
 import { helpdeskApp } from "../src/examples/helpdesk/app.ts";
 import { invoicingApp } from "../src/examples/invoicing/app.ts";
-import { base, compile, withApp } from "./helpers.ts";
+import { sqliteGenerator } from "../src/generators/sql/index.ts";
+import { base, compile, Project, taskFields, TaskFlow, taskWith, withApp } from "./helpers.ts";
 
 /**
  * The Go target, as far as it can be judged without a Go toolchain: what it
@@ -48,6 +50,13 @@ const env: ExprEnv = {
 };
 const sql = (expr: Expr<unknown>): string => compileExpr(expr, env);
 
+test("a written-out moment is compared in the form moments are stored in", () => {
+  const typed: ExprEnv = { ...env, type: (_, path) => (path[0] === "at" ? "datetime" : path[0] === "opens" ? "time" : "string") };
+  assert.equal(compileExpr(e.gt(e.field("at"), e.lit("2026-05-01T12:00:00+02:00")), typed), `t."at" > '2026-05-01T10:00:00.000Z'`);
+  assert.equal(compileExpr(e.eq(e.input("opens"), e.lit("08:00:00")), typed), `:in_opens = '08:00'`);
+  assert.equal(compileExpr(e.eq(e.field("title"), e.lit("08:00:00")), typed), `t."title" = '08:00:00'`, "text is left alone");
+});
+
 test("expressions compile to SQL over the record, the input, and the request context", () => {
   assert.equal(sql(e.eq(e.field("status"), e.lit("open"))), `t."status" = 'open'`);
   assert.equal(sql(e.eq(e.field("ownerId"), e.ctx.actorId)), `t."ownerId" = :context_actor_id`);
@@ -80,9 +89,10 @@ test("what cannot be evaluated in SQL is refused, not approximated", () => {
 // What is generated
 // ---------------------------------------------------------------------------
 
-test("the helpdesk generates a complete application, deterministically and without remarks", () => {
+test("the helpdesk generates a complete application, deterministically and without warnings", () => {
   const { files, diagnostics } = generate(helpdeskApp);
-  assert.deepEqual(diagnostics, []);
+  // It has a second plan, and nothing to move a workspace to it with.
+  assert.deepEqual(diagnostics.map((d) => [d.severity, d.code]), [["info", "GO_PLAN_NOT_SUPPORTED"]]);
 
   const paths = [...files.keys()];
   for (const runtime of ["main.go", "auth.go", "records.go", "pages.go", "go.mod", "go.sum", "templates/layout.html", "templates/login.html", "static/app.css"]) {
@@ -127,7 +137,7 @@ test("the model carries the access rules the runtime enforces", () => {
     passwordMinLength: 10,
     signup: true,
     teamEntity: "Team",
-    tables: { auditLog: "sys_audit_log", schemaInfo: "sys_schema_info", sessions: "sys_sessions", tenants: "sys_tenants", userRoles: "sys_user_roles", users: "sys_users" },
+    tables: { auditLog: "sys_audit_log", schemaInfo: "sys_schema_info", securityLog: "sys_security_log", sessions: "sys_sessions", tenants: "sys_tenants", userRoles: "sys_user_roles", users: "sys_users" },
   });
 });
 
@@ -200,7 +210,10 @@ test("what the target leaves out of a larger application is reported", () => {
     "GO_CONDITION_NOT_APPLIED",
     "GO_EFFECT_NOT_EXECUTED",
     "GO_FIELD_NOT_SUPPORTED",
+    "GO_PLAN_NOT_SUPPORTED",
     "GO_SECTION_NOT_SUPPORTED",
+    "GO_SECURITY_SETTING_NOT_ENFORCED",
+    "GO_SEQUENCE_NOT_SUPPORTED",
     "GO_VIEW_NOT_SUPPORTED",
     "SQL_CONSTRAINT_SKIPPED",
   ]);
@@ -236,6 +249,7 @@ test("a rule the target cannot evaluate is reported, and denies", () => {
   assert.ok(files.size > 0);
   const refused = diagnostics.filter((d) => d.code === "GO_EXPRESSION_NOT_SUPPORTED");
   assert.deepEqual(refused.map((d) => d.severity), ["warning", "warning"]);
+  assert.deepEqual(refused.map((d) => d.path).sort(), ["security.rowPolicies[0].rule", "security.rowPolicies[1].rule"]);
 
   const model = modelOf(spec);
   assert.deepEqual(model.entities.Task.access.read.rules, ["0"], "nobody reads through a rule that could not be evaluated");
@@ -263,7 +277,7 @@ test("a rule may read through a relation and count over a list", () => {
   const [counted] = model.entities.Project.access.read.rules;
   assert.match(counted, /^\(SELECT COUNT\(\*\) FROM "tasks" r\d WHERE r\d\."project_id" = t\."id" AND \(r\d\."status" = 'open'\)\) < 10$/);
   const [summed] = model.entities.Project.access.update.rules;
-  assert.match(summed, /^\(SELECT COALESCE\(SUM\(r\d\."estimate"\), 0\) FROM "tasks" r\d WHERE /);
+  assert.match(summed, /^\(SELECT COALESCE\(SUM\(CAST\(r\d\."estimate" AS REAL\)\), 0\) FROM "tasks" r\d WHERE /);
 });
 
 test("a route may not take a path the application reserves for itself", () => {
@@ -287,4 +301,151 @@ test("an application nobody could sign in to is not generated", () => {
   assert.equal(model.identity.signup, false, "a single-tenant application is claimed by its first visitor instead");
   assert.equal(model.session.cookieName, "tasks_session");
   assert.equal(model.entities.Task.tenant, "");
+});
+
+// ---------------------------------------------------------------------------
+// What Go refuses, and what is left out
+// ---------------------------------------------------------------------------
+
+/** The task tracker with an owner, and with some of the task's fields and definition replaced. */
+const tasksWith = (fields: FieldMap, overrides: Parameters<typeof taskWith>[0] = {}, rest: Partial<AppSpec> = {}): AppSpec =>
+  ({ ...tasksWithOwner, entities: { Project, Task: taskWith({ fields: { ...taskFields, ...fields }, ...overrides }) }, ...rest });
+const found = (spec: AppSpec, code: string): string[][] => generate(spec).diagnostics.filter((d) => d.code === code).map((d) => [d.severity, d.path]);
+
+test("a pattern Go cannot read is an error, and one it can read is not", () => {
+  for (const pattern of ["^(?=.*\\d).+$", "(?!x)a", "(?<=a)b", "(?<!a)b", "(a)\\1", "(?<n>a)\\k<n>", "a{1001}", "(a{100}){11}", "\\u00e5", "[\\u00e5]", "\\cA", "[^]", "[\\b]"]) {
+    assert.deepEqual(found(tasksWith({ code: f.string({ pattern }) }), "GO_PATTERN_NOT_SUPPORTED"), [["error", "entities.Task.fields.code.type.pattern"]], pattern);
+  }
+  for (const pattern of ["^[A-Z]{2}-\\d{4}$", "^\\p{L}+$", "(?:a|b)*?", "(?<n>a)", "[(?=]", "\\(\\?=", "\\x41", "a{1000}", "(a{10}){100}", "[\\w.\\-/]+\\/", "^[æøå ]+$", "\\\\1"]) {
+    assert.deepEqual(found(tasksWith({ code: f.string({ pattern }) }), "GO_PATTERN_NOT_SUPPORTED"), [], pattern);
+  }
+});
+
+test("addresses Go's router cannot choose between are refused before it does", () => {
+  const { routes } = base.ui;
+  const at = (added: AppSpec["ui"]["routes"]): string[][] => found({ ...tasksWithOwner, ui: { ...base.ui, routes: { ...routes, ...added } } }, "GO_ROUTE_CONFLICT");
+  const id = { id: f.string({ required: true }) };
+  assert.deepEqual(at({}), []);
+  assert.deepEqual(at({ taskEdit: { path: "/tasks/:id/edit", view: "taskForm", params: id }, moreTasks: { path: "/tasks/more/:id", view: "taskDetail", params: id } }), [["error", "ui.routes.taskEdit"]]);
+  assert.deepEqual(at({ twice: { path: "/x/:id/:id", view: "taskDetail", params: id } }), [["error", "ui.routes.twice"]]);
+  assert.deepEqual(at({ rooted: { path: "/:id/edit", view: "taskForm", params: id } }), [["error", "ui.routes.rooted"], ["error", "ui.routes.taskDetail"]], "it is in the way of /static/, which is the application's own, and of /tasks/:id");
+  assert.deepEqual(at({ taskEdit: { path: "/tasks/:id/edit", view: "taskForm", params: id }, deep: { path: "/tasks/more/x/:id", view: "taskDetail", params: id } }), []);
+});
+
+test("sequences, further plans and searchable numbers are not left out in silence", () => {
+  const sequences = [{ field: "number", prefix: "T", padding: 4 }] as const;
+  assert.deepEqual(found(tasksWith({ number: f.string({ readOnly: true }) }, { sequences }), "GO_SEQUENCE_NOT_SUPPORTED"), [["warning", "entities.Task.sequences[0]"]]);
+  assert.deepEqual(found(tasksWith({ number: f.string({ readOnly: true, required: true }) }, { sequences }), "GO_SEQUENCE_NOT_SUPPORTED"), [["error", "entities.Task.sequences[0]"]]);
+  assert.deepEqual(found(tasksWith({ floor: f.int({ searchable: true }), mail: f.email({ searchable: true }) }), "GO_SEARCH_NOT_SUPPORTED"), [["warning", "entities.Task.fields.floor.searchable"]]);
+});
+
+test("the model says what the runtime needs to know about a field", () => {
+  const spec = tasksWith({ pin: f.string({ privacy: "secret" }), spent: f.duration({ unit: "minutes" }), at: f.time({ default: "08:00:00" }) }, {}, {
+    dtos: { ...base.dtos, TaskDetail: dto.fromEntity({ sourceEntity: "Task", direction: "read", omit: ["pin"], includeMeta: true, include: { project: { dto: "ProjectRead" } } }) },
+  });
+  const model = modelOf(spec);
+  const field = (name: string): Model => model.entities.Task.fields.find((x: Model) => x.name === name);
+  assert.equal(field("pin").redact, true, "a secret is kept out of the log without being asked");
+  assert.equal(field("pin").hidden, true);
+  assert.equal(field("title").hidden, undefined);
+  assert.equal(field("spent").unit, "minutes");
+  assert.equal(field("at").default, "08:00");
+  assert.equal(model.auditTenant, false);
+  assert.equal(modelOf(sharedInvoicing).auditTenant, true);
+});
+
+test("a hidden field never names a record", () => {
+  const displayed = (fields: FieldMap): string => {
+    const { ProjectRead: _, ...dtos } = base.dtos;
+    return modelOf({ ...tasksWithOwner, entities: { ...tasksWithOwner.entities, Project: { ...Project, fields } }, dtos: { ...dtos, ProjectRead: dto.fromEntity({ sourceEntity: "Project", direction: "read", omit: Object.keys(fields).filter((name) => name === "name") }) } }).entities.Project.display;
+  };
+  for (const hidden of [{ privacy: "secret" }, { writeOnly: true }] as const) {
+    assert.equal(displayed({ name: f.string({ ...hidden, required: true }) }), "id");
+    assert.equal(displayed({ name: f.string({ ...hidden, required: true }), title: f.string() }), "title");
+  }
+  assert.equal(displayed({ name: f.string({ required: true }) }), "name");
+});
+
+test("what is calculated agrees with exact arithmetic, in constraints, guards and transitions", () => {
+  const n = (name: string) => e.field<number>(name);
+  // Everything is counted in whole hundredths of a hundredth, so that BigInt can say what is right.
+  const nearest = (over: bigint, under: bigint): bigint => (over < 0n ? -1n : 1n) * (((over < 0n ? -over : over) * 2n + under) / (under * 2n));
+  type Row = { a: bigint; b: bigint; r: bigint; k: bigint };
+  const assigned: Record<string, [Expr<number>, (row: Row) => readonly [bigint, bigint]]> = {
+    quarter: [e.mul(n("a"), e.lit(0.25)), ({ a }) => [a, 4n]],
+    half: [e.div(n("a"), e.lit(2)), ({ a }) => [a, 2n]],
+    third: [e.div(n("a"), e.lit(3)), ({ a }) => [a, 3n]],
+    rate: [e.mul(e.sub(n("a"), n("b")), n("r")), ({ a, b, r }) => [(a - b) * r, 10000n]],
+    each: [e.div(n("a"), n("k")), ({ a, k }) => [a, k]],
+  };
+  const margin = e.gte(e.div(e.sub(n("a"), n("b")), n("a")), e.lit(0.2));
+  const percent = e.gte(e.mul(e.div(e.sub(n("a"), n("b")), n("a")), e.lit(100)), e.lit(20));
+  let seed = 11;
+  const random = (below: number): number => (seed = (seed * 16807) % 2147483647) % below;
+  const text = (hundredths: bigint, places = 2): string => {
+    const digits = (hundredths < 0n ? -hundredths : hundredths).toString().padStart(places + 1, "0");
+    return `${hundredths < 0n ? "-" : ""}${digits.slice(0, -places)}.${digits.slice(-places)}`;
+  };
+
+  for (const precision of [15, 20]) {
+    const amount = { precision, scale: 2 };
+    const results = Object.keys(assigned).flatMap((name) => [[`${name}Exact`, name, 1n], [`${name}Whole`, name, 100n]] as const);
+    const fields: Record<string, FieldMap[string]> = { a: f.decimal(amount), b: f.decimal(amount), r: f.decimal({ precision: 5, scale: 4 }), k: f.int() };
+    const values: Record<string, Expr<unknown>> = {};
+    for (const [target, name, under] of results) {
+      fields[target] = under === 1n ? f.decimal({ ...amount, readOnly: true }) : f.int({ readOnly: true });
+      values[target] = assigned[name]?.[0] ?? e.lit(0);
+    }
+    const spec = tasksWith(fields, { invariants: [{ code: "MARGIN", rule: margin, message: "x" }, { code: "PERCENT", rule: percent, message: "x" }] }, {
+      stateMachines: { TaskFlow: { ...TaskFlow, transitions: TaskFlow.transitions.map((t) => ({ ...t, guard: margin, effects: [{ kind: "setFields" as const, target: "self" as const, values }] })) } },
+    });
+    const { sets, guard } = modelOf(spec).machines.TaskFlow.transitions[0];
+    const ddl = sqliteGenerator.generate(compile(spec), {}).files[0]?.content ?? "";
+    const rules = [guard, ...["margin", "percent"].map((name) => new RegExp(`"ck_tasks_${name}" CHECK \\((.*)\\),?\n`).exec(ddl)?.[1])];
+
+    const db = new DatabaseSync(":memory:");
+    try {
+      const held = precision > 15 ? "TEXT" : "NUMERIC";
+      db.exec(`CREATE TABLE t ("a" ${held}, "b" ${held}, "r" NUMERIC, "k" INTEGER)`);
+      const insert = db.prepare("INSERT INTO t VALUES (?, ?, ?, ?)");
+      const rows: Row[] = [];
+      for (let i = 0; i < 3000; i++) {
+        const a = BigInt(1 + random(10 ** (2 + (i % 7)))) * (i % 4 === 0 ? -5n : 5n);
+        rows.push({ a, b: (a / 5n) * 4n + BigInt((i % 3) - 1), r: BigInt(random(20000) - 10000), k: BigInt(1 + random(90)) });
+      }
+      for (const { a, b, r, k } of rows) insert.run(text(a), text(b), text(r, 4), Number(k));
+      const column = (sql: string): unknown[] => db.prepare(`SELECT ${sql} AS v FROM t ORDER BY rowid`).all().map((row) => row["v"]);
+
+      for (const [target, name, whole] of results) {
+        const sql: string = sets.find((set: Model) => set.column === target.replace(/[A-Z]/, (letter) => `_${letter.toLowerCase()}`)).sql;
+        const wrong = column(sql).flatMap((got, i) => {
+          const row = rows[i] as Row;
+          const [over, under] = assigned[name]?.[1](row) ?? [0n, 1n];
+          const right = nearest(over, under * whole);
+          return (whole === 1n ? Number(got) === Number(text(right)) && (precision === 15 || got === text(right)) : got === Number(right)) ? [] : [{ a: text(row.a), got, right }];
+        });
+        assert.deepEqual(wrong.slice(0, 3), [], `${target} of ${precision} digits: ${wrong.length} wrong`);
+      }
+      for (const [i, rule] of rules.entries()) {
+        const right = rows.map(({ a, b }) => (a > 0n ? (a - b) * 5n >= a : (a - b) * 5n <= a));
+        const wrong = column(rule).flatMap((got, at) => ((got === 1) === right[at] ? [] : [rows[at]]));
+        assert.deepEqual(wrong.slice(0, 3), [], `rule ${i} of ${precision} digits: ${wrong.length} wrong`);
+      }
+      // What is empty stays empty: a constraint then lets the record pass, and nothing is made into 0.
+      db.exec("DELETE FROM t; INSERT INTO t DEFAULT VALUES");
+      for (const sql of [...rules, ...sets.map((set: Model) => set.sql)]) assert.deepEqual(column(sql), [null], sql);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test("a transition that reads what cannot be asked for says so, and can still be made", () => {
+  const spec = tasksWith({}, {}, {
+    dtos: { ...base.dtos, Move: dto.define({ direction: "write", fields: { to: f.ref("Project", { required: true }), why: f.string({ pattern: "(?=a)" }) } }) },
+    stateMachines: { TaskFlow: { ...TaskFlow, transitions: TaskFlow.transitions.map((t) => ({ ...t, inputDto: "Move", effects: [{ kind: "setFields" as const, target: "self" as const, values: { projectId: e.input("to") } }] })) } },
+  });
+  assert.deepEqual(found(spec, "GO_EXPRESSION_NOT_SUPPORTED"), [["warning", "stateMachines.TaskFlow.transitions[0].effects"]]);
+  assert.deepEqual(found(spec, "GO_PATTERN_NOT_SUPPORTED"), [["error", "dtos.Move.fields.why.type.pattern"]]);
+  assert.deepEqual(modelOf(spec).machines.TaskFlow.transitions[0].sets, []);
 });

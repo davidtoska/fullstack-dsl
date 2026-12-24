@@ -11,7 +11,8 @@ import type { FieldDef, FieldMap } from "../../core/types.ts";
  * 2. Standalone DTOs: arbitrary structured payloads (command inputs, dashboard stats, webhook bodies).
  */
 
-export type DtoDirection = "read" | "write" | "bidirectional";
+export const DTO_DIRECTIONS = ["read", "write", "bidirectional"] as const;
+export type DtoDirection = (typeof DTO_DIRECTIONS)[number];
 
 export interface RelationIncludeDef {
   /** Target DTO name used to serialize the included relation. */

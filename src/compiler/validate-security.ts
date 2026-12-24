@@ -1,5 +1,5 @@
 import { error, warning, type Diagnostic } from "../core/diagnostics.ts";
-import { closestMatch } from "../core/naming.ts";
+import { closestMatch, own } from "../core/naming.ts";
 import type { TypeDescriptor } from "../core/types.ts";
 import type { AppSpec } from "../dsl/level-1-spec/app.ts";
 import {
@@ -57,10 +57,13 @@ export function checkSecurity(
   for (const [roleName, role] of Object.entries(roles)) {
     for (const [permission, grant] of Object.entries(role.grants)) {
       const declared = permissions[permission];
-      if (!declared || grant === true) continue;
+      if (!declared) continue;
+      // True is another way to write "all", so a permission that lists its scopes must have that one.
+      const scope = grant === true && declared.scopes !== undefined ? "all" : grant;
+      if (scope === true) continue;
       const path = `security.roles.${roleName}.grants.${permission}`;
       if (declared.scopes === undefined) {
-        if (grant !== "all") {
+        if (scope !== "all") {
           report(
             error(
               "GRANT_SCOPE_NOT_ALLOWED",
@@ -70,12 +73,15 @@ export function checkSecurity(
             ),
           );
         }
-      } else if (!declared.scopes.includes(grant)) {
+      } else if (!declared.scopes.includes(scope)) {
         report(
           error(
             "GRANT_SCOPE_NOT_ALLOWED",
             path,
-            `Role "${roleName}" grants "${permission}" with scope "${grant}", but the permission only supports ${quoteList(declared.scopes)}.`,
+            grant === true
+              ? `Role "${roleName}" grants "${permission}" as true, which means "all", but the permission only supports ${quoteList(declared.scopes)}.`
+              : `Role "${roleName}" grants "${permission}" with scope "${grant}", but the permission only supports ${quoteList(declared.scopes)}.`,
+            grant === true ? `Give one of the scopes, for example "${declared.scopes[0] ?? "own"}", or add "all" to those the permission supports.` : undefined,
           ),
         );
       }
@@ -108,7 +114,7 @@ export function checkSecurity(
           recordless.push(action.id);
           continue;
         }
-        const access = resolved.rowAccess[action.entity]?.operations[action.rowOperation];
+        const access = own(resolved.rowAccess, action.entity)?.operations[action.rowOperation];
         if (access && access.scopeFields[rowScope] === undefined) {
           const operations = undecidable.get(action.entity) ?? [];
           if (!operations.includes(action.rowOperation)) operations.push(action.rowOperation);
@@ -157,7 +163,7 @@ export function checkSecurity(
           `Permission "${permission}" guards nothing: no operation, transition, route, or expression refers to it.`,
         ),
       );
-    } else if (!Object.values(resolved.roles).some((role) => role.grants[permission] !== undefined)) {
+    } else if (!Object.values(resolved.roles).some((role) => own(role.grants, permission) !== undefined)) {
       report(
         warning(
           "PERMISSION_NEVER_GRANTED",
@@ -297,7 +303,7 @@ export function checkSecurity(
       if (dto === undefined || !field.required) continue;
       const access = dtoFieldAccess(resolved, dto, field);
       const { auth } = action;
-      const barred = Object.values(resolved.roles).filter((role) => (auth.kind !== "permission" || role.grants[auth.permission] !== undefined) && !mayUseField(role, access, "write"));
+      const barred = Object.values(resolved.roles).filter((role) => (auth.kind !== "permission" || own(role.grants, auth.permission) !== undefined) && !mayUseField(role, access, "write"));
       if (barred.length === 0) continue;
       report(
         error(
@@ -313,6 +319,10 @@ export function checkSecurity(
   // -------------------------------------------------------------------------
   // Tenancy
   // -------------------------------------------------------------------------
+
+  /** Whether somebody can create, change or delete records of it. */
+  const isWritten = (entityName: string): boolean =>
+    actions.some(({ entity, rowOperation, auth }) => entity === entityName && rowOperation !== undefined && rowOperation !== "read" && (auth.kind !== "permission" || Object.values(resolved.roles).some((role) => own(role.grants, auth.permission) !== undefined)));
 
   for (const [entityName, entity] of Object.entries(spec.entities)) {
     const tenantScoped = entity.traits?.includes("tenantScoped") === true;
@@ -335,6 +345,16 @@ export function checkSecurity(
         ),
       );
     }
+    if (multiTenant && tenancy.allowSelfServiceSignup === true && entity.traits?.includes("sharedAcrossTenants") === true && isWritten(entityName)) {
+      report(
+        warning(
+          "SHARED_ENTITY_OPEN_TO_STRANGERS",
+          `entities.${entityName}`,
+          `Anyone can sign up and run a workspace of their own, and whoever may change "${entityName}" there changes it for every workspace, since its rows are shared by all.`,
+          "Leave out the permissions to write and delete it, and fill the table in another way; or close sign-up, or give each workspace its own rows.",
+        ),
+      );
+    }
     if (multiTenant && !tenantScoped) {
       for (const [fieldName, def] of Object.entries(entity.fields)) {
         if (def.type.kind !== "ref") continue;
@@ -350,6 +370,13 @@ export function checkSecurity(
           );
         }
       }
+    }
+  }
+
+  if (!multiTenant) {
+    for (const [part, given] of [["limits", Object.keys(tenancy.limits ?? {}).length], ["plans", tenancy.plans?.length ?? 0]] as const) {
+      if (given === 0) continue;
+      report(warning("PLANS_WITHOUT_TENANTS", `security.tenancy.${part}`, `There is a single tenant, and ${part} say what each of several may use, so these have no effect.`, `Leave ${part} out, or make room for several tenants.`));
     }
   }
 
@@ -415,7 +442,7 @@ export function checkSecurity(
     for (const [limitName, allowed] of Object.entries(plan.limits ?? {})) {
       const pPath = `security.tenancy.plans[${i}].limits.${limitName}`;
       limited.add(limitName);
-      if (limits[limitName] === undefined) {
+      if (own(limits, limitName) === undefined) {
         const suggestion = closestMatch(limitName, Object.keys(limits));
         report(
           error(
@@ -453,7 +480,7 @@ export function checkSecurity(
         );
       }
     }
-    if (action.auth.kind === "public" && action.entity !== undefined && resolved.rowAccess[action.entity]?.tenantIsolation !== "none") {
+    if (action.auth.kind === "public" && action.entity !== undefined && own(resolved.rowAccess, action.entity)?.tenantIsolation !== "none") {
       report(
         warning(
           "PUBLIC_ACTION_ON_TENANT_DATA",

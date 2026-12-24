@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The JSON API: the operations of the specification over HTTP, as openapi.json
@@ -26,6 +27,7 @@ import (
 
 const (
 	sessionPath = "/api/session"
+	membersPath = "/api/workspace/members"
 	maxBody     = 1 << 20
 )
 
@@ -49,6 +51,9 @@ func newAPI(s *Server, origins []string) *API {
 	add("GET", sessionPath, api.showSession)
 	add("POST", sessionPath, api.signIn)
 	add("DELETE", sessionPath, api.signOut)
+	add("PUT", sessionPath+"/password", api.changePassword)
+	add("GET", membersPath, api.listMembers)
+	add("POST", membersPath+"/{id}/password", api.resetPassword)
 	for _, op := range s.m.API {
 		add(op.Method, op.Path, api.operation(op))
 	}
@@ -100,7 +105,7 @@ func (api *API) handler(pages http.Handler) http.Handler {
 	protection := http.NewCrossOriginProtection()
 	for _, origin := range api.origins {
 		if err := protection.AddTrustedOrigin(origin); err != nil {
-			log.Fatalf("-api-origins: %v", err)
+			panic(err) // the settings were checked when they were read
 		}
 	}
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +115,7 @@ func (api *API) handler(pages http.Handler) http.Handler {
 		route, id, allowed := api.find(r)
 		switch {
 		case route != nil:
+			infoOf(r.Context()).Route = strings.Join(route.segments, "/")
 			route.serve(w, r, id)
 		case len(allowed) > 0:
 			w.Header().Set("Allow", strings.Join(allowed, ", "))
@@ -155,7 +161,7 @@ func writeJSON(w http.ResponseWriter, contentType string, status int, value any)
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(value); err != nil {
-		log.Printf("encoding a response: %v", err)
+		slog.Error("encoding a response", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
@@ -174,6 +180,9 @@ type fieldError struct {
 // problem answers with an RFC 9457 document. The code is for programs, the detail for people.
 func (s *Server) problem(w http.ResponseWriter, r *http.Request, status int, code, detail string, more map[string]any) {
 	body := map[string]any{"type": "about:blank", "title": http.StatusText(status), "status": status, "code": code, "instance": r.URL.EscapedPath()}
+	if id := infoOf(r.Context()).ID; id != "" {
+		body["requestId"] = id
+	}
 	if detail != "" {
 		body["detail"] = detail
 	}
@@ -188,7 +197,12 @@ func (s *Server) invalid(w http.ResponseWriter, r *http.Request, errs []fieldErr
 }
 
 func (s *Server) broken(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+	if busy(err) {
+		w.Header().Set("Retry-After", retrySoon)
+		s.problem(w, r, http.StatusServiceUnavailable, "busy", s.m.msg("error.busy"), nil)
+		return
+	}
+	logError(r, err)
 	s.problem(w, r, http.StatusInternalServerError, "internal", s.m.msg("error.server"), nil)
 }
 
@@ -234,20 +248,25 @@ func moneyJSON(m Money) any {
 	return map[string]any{"amountMinor": m.Minor, "currency": m.Currency}
 }
 
-func wireValue(f *Field, v any) any {
-	switch x := v.(type) {
-	case Money:
-		return moneyJSON(x)
-	case int64:
-		if f.Kind == "decimal" {
-			return strconv.FormatInt(x, 10)
-		}
-	case float64:
-		if f.Kind == "decimal" {
-			return strconv.FormatFloat(x, 'f', -1, 64)
-		}
+func wireValue(v any) any {
+	if m, ok := v.(Money); ok {
+		return moneyJSON(m)
 	}
 	return v
+}
+
+// sentBack reports whether a request has the very value it was given. That is
+// not a change, whatever the rules for new values have become.
+func sentBack(raw, stored any) bool {
+	if stored == nil {
+		return false
+	}
+	given, err := json.Marshal(raw)
+	if err != nil {
+		return false
+	}
+	had, err := json.Marshal(wireValue(stored))
+	return err == nil && bytes.Equal(given, had)
 }
 
 // wire is a record as the contract has it, with the records nested in it.
@@ -257,7 +276,7 @@ func (c *call) wire(ent *Entity, output []APIProperty, rec Record) (map[string]a
 		if p.Include == nil {
 			// Absent rather than null: null says there is no value.
 			if f := ent.field(p.Field); f != nil && c.a.sees(f) {
-				out[p.Name] = wireValue(f, rec[p.Field])
+				out[p.Name] = wireValue(rec[p.Field])
 			}
 			continue
 		}
@@ -393,16 +412,11 @@ func (s *Server) readJSON(f *Field, required bool, raw any) (value any, message,
 			return refuse("error.number")
 		}
 		currency, _ := m["currency"].(string)
-		if len(currency) != 3 || strings.ToUpper(currency) != currency || (len(f.Currencies) > 0 && !contains(f.Currencies, currency)) {
-			return refuse("error.choice")
-		}
-		if f.Min != nil && float64(minor) < *f.Min {
-			return refuse("error.min", strconv.FormatFloat(*f.Min/100, 'f', 2, 64))
-		}
-		if f.Max != nil && float64(minor) > *f.Max {
-			return refuse("error.max", strconv.FormatFloat(*f.Max/100, 'f', 2, 64))
-		}
-		return Money{Minor: minor, Currency: currency}, "", ""
+		value, message = checkMoney(f, Money{Minor: minor, Currency: currency}, func(key string, args ...any) string {
+			code = errorCode(key)
+			return s.m.msg(key, args...)
+		})
+		return value, message, code
 	default:
 		if !isText {
 			return refuse("error.invalid")
@@ -458,10 +472,11 @@ func writeSession(w http.ResponseWriter, a *Actor) {
 		roles = []string{}
 	}
 	writeJSON(w, "application/json", http.StatusOK, map[string]any{
-		"user":        map[string]any{"id": a.ID, "name": a.Name, "email": a.Email},
-		"workspace":   map[string]any{"id": a.TenantID, "name": a.TenantName, "plan": optional(a.Plan)},
-		"roles":       roles,
-		"permissions": a.grants,
+		"user":               map[string]any{"id": a.ID, "name": a.Name, "email": a.Email},
+		"workspace":          map[string]any{"id": a.TenantID, "name": a.TenantName, "plan": optional(a.Plan)},
+		"roles":              roles,
+		"permissions":        a.grants,
+		"mustChangePassword": a.MustChange,
 	})
 }
 
@@ -482,34 +497,137 @@ func (api *API) signIn(w http.ResponseWriter, r *http.Request, _ string) {
 		s.invalid(w, r, errs)
 		return
 	}
-	userID, err := s.authenticate(r, given["email"], given["password"])
+	in, err := s.authenticate(r, given["email"], given["password"])
+	token := ""
+	if err == nil {
+		token, err = s.startSession(r.Context(), w, r, in)
+	}
 	switch {
-	case errors.Is(err, errThrottled):
+	case err == nil:
+	case tooMany(w, err):
 		s.problem(w, r, http.StatusTooManyRequests, "rate_limited", s.m.msg("login.throttled"), nil)
 		return
 	case errors.Is(err, errCredentials):
 		s.problem(w, r, http.StatusUnauthorized, "wrong_credentials", s.m.msg("login.failed"), nil)
 		return
-	case err != nil:
-		s.broken(w, r, err)
-		return
-	}
-	token, err := s.startSession(r.Context(), w, userID)
-	if err != nil {
+	default:
 		s.broken(w, r, err)
 		return
 	}
 	a, err := s.loadActor(r.Context(), sessionKey(token))
 	if err != nil || a == nil {
-		s.broken(w, r, fmt.Errorf("reading the new session: %v", err))
+		s.broken(w, r, fmt.Errorf("reading the new session: %w", err))
 		return
 	}
 	writeSession(w, a)
 }
 
 func (api *API) signOut(w http.ResponseWriter, r *http.Request, _ string) {
-	api.s.endSession(r.Context(), w, r)
+	if err := api.s.endSession(r.Context(), w, r); err != nil {
+		api.s.broken(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// caller is who is asking, held to the same limits whatever they ask for. Nil means it has been answered.
+func (s *Server) caller(w http.ResponseWriter, r *http.Request) *Actor {
+	a, err := s.currentActor(r)
+	switch {
+	case err != nil:
+		s.broken(w, r, err)
+	case a == nil:
+		s.problem(w, r, http.StatusUnauthorized, "unauthenticated", s.m.msg("api.unauthenticated"), nil)
+	case tooMany(w, s.guard.pace.take(a.ID)):
+		s.problem(w, r, http.StatusTooManyRequests, "rate_limited", s.m.msg("error.rateLimited"), nil)
+	default:
+		return a
+	}
+	return nil
+}
+
+// settled is a caller who has chosen their own password. Until then there is nothing else they can do.
+func (s *Server) settled(w http.ResponseWriter, r *http.Request) *Actor {
+	a := s.caller(w, r)
+	if a != nil && a.MustChange {
+		s.problem(w, r, http.StatusForbidden, "password_change_required", s.m.msg("password.forced"), nil)
+		return nil
+	}
+	return a
+}
+
+func (api *API) changePassword(w http.ResponseWriter, r *http.Request, _ string) {
+	s := api.s
+	a := s.caller(w, r)
+	if a == nil {
+		return
+	}
+	body, ok := s.readBody(w, r)
+	if !ok {
+		return
+	}
+	current, _ := body["currentPassword"].(string)
+	next, _ := body["newPassword"].(string)
+	err := s.changePassword(r, a, current, next)
+	var rejected *writeError
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case tooMany(w, err):
+		s.problem(w, r, http.StatusTooManyRequests, "rate_limited", s.m.msg("login.throttled"), nil)
+	case errors.As(err, &rejected):
+		s.invalid(w, r, []fieldError{{rejected.Field, "invalid", rejected.Message}})
+	case errors.Is(err, errConflict):
+		s.problem(w, r, http.StatusConflict, "conflict", s.m.msg("error.conflict"), nil)
+	default:
+		s.broken(w, r, err)
+	}
+}
+
+// administrator is a caller who may manage the members of their workspace.
+func (s *Server) administrator(w http.ResponseWriter, r *http.Request) *Actor {
+	a := s.settled(w, r)
+	if a != nil && !a.Admin {
+		s.problem(w, r, http.StatusForbidden, "forbidden", s.m.msg("error.forbidden"), nil)
+		return nil
+	}
+	return a
+}
+
+func (api *API) listMembers(w http.ResponseWriter, r *http.Request, _ string) {
+	a := api.s.administrator(w, r)
+	if a == nil {
+		return
+	}
+	members, err := api.s.members(r.Context(), a.TenantID)
+	if err != nil {
+		api.s.broken(w, r, err)
+		return
+	}
+	items := make([]map[string]any, len(members))
+	for i, m := range members {
+		items[i] = map[string]any{"id": m.ID, "name": m.Name, "email": m.Email, "role": m.Role, "teamId": optional(m.Team), "blocked": m.Disabled, "mustChangePassword": m.MustChange}
+	}
+	writeJSON(w, "application/json", http.StatusOK, map[string]any{"items": items})
+}
+
+func (api *API) resetPassword(w http.ResponseWriter, r *http.Request, id string) {
+	s := api.s
+	a := s.administrator(w, r)
+	if a == nil {
+		return
+	}
+	password, err := s.resetMember(r, a, id)
+	switch {
+	case err == nil:
+		writeJSON(w, "application/json", http.StatusOK, map[string]any{"temporaryPassword": password})
+	case errors.Is(err, errForbidden):
+		s.problem(w, r, http.StatusForbidden, "forbidden", s.m.msg("error.forbidden"), nil)
+	case errors.Is(err, errNotFound):
+		s.problem(w, r, http.StatusNotFound, "not_found", s.m.msg("error.notFound"), nil)
+	default:
+		s.broken(w, r, err)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -543,13 +661,8 @@ func (api *API) operation(op *APIOperation) func(w http.ResponseWriter, r *http.
 			s.problem(w, r, http.StatusNotImplemented, "not_implemented", s.m.msg("api.notImplemented"), nil)
 			return
 		}
-		a, err := s.currentActor(r)
-		if err != nil {
-			s.broken(w, r, err)
-			return
-		}
+		a := s.settled(w, r)
 		if a == nil {
-			s.problem(w, r, http.StatusUnauthorized, "unauthenticated", s.m.msg("api.unauthenticated"), nil)
 			return
 		}
 		scopes, ok := s.allow(r.Context(), a, action.Auth)
@@ -685,6 +798,8 @@ func (c *call) save() {
 			switch {
 			case fixed, !open: // it keeps its value, or gets the default
 				continue
+			case f.Hidden && before != nil && before[f.Name] != nil: // whoever read the record was not told, and cannot send it back
+				continue
 			case p.Required:
 				errs = append(errs, fieldError{p.Name, "required", c.m.msg("error.required")})
 			case f.Default != nil:
@@ -698,8 +813,13 @@ func (c *call) save() {
 			errs = append(errs, fieldError{p.Name, "field_forbidden", c.m.msg("error.fieldForbidden")})
 			continue
 		}
+		// Accepting the right value of a field the caller may not set would confirm a guess at what is hidden.
+		telling := f.Hidden && (fixed || !open)
+		if before != nil && !telling && sentBack(raw, before[f.Name]) {
+			continue
+		}
 		value, message, code := c.readJSON(f, p.Required, raw)
-		unchanged := before != nil && message == "" && fmt.Sprint(before[f.Name]) == fmt.Sprint(value)
+		unchanged := before != nil && !telling && message == "" && sameValue(f, before[f.Name], value)
 		switch {
 		case unchanged:
 			continue
@@ -709,11 +829,12 @@ func (c *call) save() {
 		case fixed:
 			message, code = c.m.msg("error.readOnly"), "read_only"
 		case f.Kind == "ref" && value != nil:
-			allowed, err := c.mayReference(c.ctx, c.a, p.Lookup, fmt.Sprint(value))
+			key, allowed, err := c.mayReference(c.ctx, c.a, p.Lookup, fmt.Sprint(value))
 			if err != nil {
 				c.broken(c.w, c.r, err)
 				return
 			}
+			value = key
 			if !allowed {
 				message, code = c.m.msg("error.choice"), "reference"
 			}
@@ -728,7 +849,11 @@ func (c *call) save() {
 		c.invalid(c.w, c.r, errs)
 		return
 	}
-	id, err := c.Server.save(c.ctx, c.a, c.ent, c.action, c.scopes, c.id, before, values, version)
+	var seen func(Record) bool
+	if version != nil {
+		seen = func(rec Record) bool { return rec["version"] == *version }
+	}
+	id, err := c.Server.save(c.ctx, c.a, c.ent, c.action, c.scopes, c.id, values, seen)
 	if err != nil {
 		c.refuse(err)
 		return
@@ -894,6 +1019,9 @@ func (l *listing) after(cur *cursor) string {
 		return "(" + l.column + " IS NOT NULL OR " + key + ")"
 	}
 	value := l.q.bind(cur.Value)
+	if l.field.Wide {
+		value = "CAST(" + value + " AS REAL)"
+	}
 	if l.desc {
 		return "(" + l.column + " < " + value + " OR " + l.column + " IS NULL OR (" + l.column + " = " + value + " AND " + key + "))"
 	}
@@ -904,6 +1032,9 @@ func (l *listing) cursorAt(ent *Entity, rec Record) cursor {
 	cur := cursor{Sort: l.sort, Key: rec[ent.Key]}
 	if l.field != nil {
 		cur.Value = rec[l.field.Name]
+		if number, ok := rec["#"+l.field.Name]; ok {
+			cur.Value = number
+		}
 		if m, ok := cur.Value.(Money); ok {
 			cur.Value = m.Minor
 		}
@@ -951,10 +1082,22 @@ func (c *call) listing() (*listing, bool) {
 			errs = append(errs, fieldError{name, code, message})
 			continue
 		}
+		if target := c.m.Entities[f.Ref]; target != nil {
+			key, err := c.storedKey(c.ctx, c.db, c.a, target, fmt.Sprint(value))
+			if err != nil {
+				c.broken(c.w, c.r, err)
+				return nil, false
+			}
+			value = key
+		}
 		l.where = append(l.where, "t."+quote(f.Column)+" = "+q.bind(value))
 	}
 	if text := strings.TrimSpace(params.Get("q")); spec.Search && text != "" {
-		l.where = append(l.where, searchPredicate(q, c.a, c.ent, text))
+		if utf8.RuneCountInString(text) > maxSearch {
+			errs = append(errs, fieldError{"q", "max_length", c.m.msg("error.maxLength", maxSearch)})
+		} else {
+			l.where = append(l.where, searchPredicate(q, c.a, c.ent, text))
+		}
 	}
 
 	// An order gives away what it is by.
@@ -973,10 +1116,7 @@ func (c *call) listing() (*listing, bool) {
 	}
 	l.order = l.key
 	if f := c.ent.field(strings.TrimPrefix(l.sort, "-")); f != nil {
-		l.field, l.desc, l.column = f, strings.HasPrefix(l.sort, "-"), "t."+quote(f.Column)
-		if f.Kind == "string" || f.Kind == "text" {
-			l.column += " COLLATE NOCASE"
-		}
+		l.field, l.desc, l.column = f, strings.HasPrefix(l.sort, "-"), f.sorted()
 		l.order = l.column + map[bool]string{true: " DESC", false: " ASC"}[l.desc] + ", " + l.key
 	}
 	if len(errs) > 0 {
@@ -1072,6 +1212,14 @@ func (c *call) list() {
 	c.page(recs, map[string]any{"nextCursor": next})
 }
 
+// noFormula marks text as text for a spreadsheet, which would run what starts like a formula.
+func noFormula(text string) string {
+	if text != "" && strings.ContainsRune("=+-@\t\r", rune(text[0])) {
+		return "'" + text
+	}
+	return text
+}
+
 // export is the whole list as CSV, with the same filters and order. Nested records have no column.
 func (c *call) export() {
 	l, ok := c.listing()
@@ -1103,7 +1251,7 @@ func (c *call) export() {
 			if f.Kind == "money" {
 				m, ok := value.(Money)
 				if ok {
-					row = append(row, strconv.FormatInt(m.Minor, 10), m.Currency)
+					row = append(row, strconv.FormatInt(m.Minor, 10), noFormula(m.Currency))
 				} else {
 					row = append(row, "", "")
 				}
@@ -1111,11 +1259,11 @@ func (c *call) export() {
 			}
 			text := ""
 			if value != nil {
-				text = fmt.Sprint(wireValue(f, value))
+				text = fmt.Sprint(value)
 			}
-			// A spreadsheet would run text that starts like a formula.
-			if (f.Kind == "string" || f.Kind == "text") && text != "" && strings.ContainsRune("=+-@\t\r", rune(text[0])) {
-				text = "'" + text
+			// A reference holds the other record's key, which people may have written. Decimals are text too, but are numbers.
+			if _, isText := value.(string); isText && f.Kind != "decimal" {
+				text = noFormula(text)
 			}
 			row = append(row, text)
 		}
@@ -1163,11 +1311,12 @@ func (c *call) trail() {
 	for i, entry := range entries {
 		changes := []map[string]any{}
 		for _, p := range c.op.Output {
-			if f := c.ent.field(p.Field); f != nil && !c.a.sees(f) {
+			f := c.ent.field(p.Field)
+			if f == nil || !c.a.sees(f) {
 				continue
 			}
 			if change, ok := entry.Changes[p.Field]; ok {
-				changes = append(changes, map[string]any{"field": p.Name, "old": loggedValue(change["from"]), "new": loggedValue(change["to"])})
+				changes = append(changes, map[string]any{"field": p.Name, "old": loggedValue(f, change["from"]), "new": loggedValue(f, change["to"])})
 			}
 		}
 		items[i] = map[string]any{
@@ -1178,10 +1327,13 @@ func (c *call) trail() {
 	writeJSON(c.w, "application/json", http.StatusOK, map[string]any{"items": items, "nextCursor": next})
 }
 
-// loggedValue gives an amount from the audit trail the shape it has everywhere else.
-func loggedValue(v any) any {
+// loggedValue gives an amount or a decimal from the audit trail the shape it has everywhere else.
+func loggedValue(f *Field, v any) any {
 	if m, ok := v.(map[string]any); ok && m["Currency"] != nil {
 		return map[string]any{"amountMinor": m["Minor"], "currency": m["Currency"]}
+	}
+	if f.Kind == "decimal" {
+		return normalize(f, v)
 	}
 	return v
 }

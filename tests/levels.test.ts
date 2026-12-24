@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { crm } from "../src/examples/crm/app.ts";
 import { goGenerator } from "../src/generators/go/index.ts";
-import { compileToIR, defineCompactApp, defineFeature, defineFeatureApp, expandFeatureApp, f, features, runGenerators, stableStringify, type Feature, type FeatureApp } from "../src/index.ts";
+import { compileToIR, defineCompactApp, defineFeature, defineFeatureApp, expandFeatureApp, f, features, runGenerators, stableStringify, type Feature, type FeatureApp } from "../src/toolkit.ts";
 
 const app = (list: readonly Feature[]): FeatureApp => ({ id: "test", name: "Test", tenants: "many", features: list });
 const problems = (list: readonly Feature[]) => {
@@ -67,7 +67,7 @@ describe("Level 3", () => {
     const notes = defineFeature({
       name: "notes",
       entities: { Note: { label: "Note", fields: { text: f.string({ label: "Text", maxLength: 10 }) }, access: { read: true } } },
-      can: { member: { Note: { reed: true } } },
+      can: { member: { Note: { reed: true } } as never },
     });
     const found = problems([notes]).find((d) => d.code === "COMPACT_UNKNOWN_VERB");
     assert.equal(found?.path, "features.notes.can.member.Note.reed");

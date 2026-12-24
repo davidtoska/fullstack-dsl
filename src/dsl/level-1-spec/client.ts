@@ -40,7 +40,8 @@ import type {
 /** Everything but the screens. */
 export type ServerSpec = Omit<AppSpec, "ui">;
 
-export type ClientPlatform = "web" | "mobile" | "desktop";
+export const CLIENT_PLATFORMS = ["web", "mobile", "desktop"] as const;
+export type ClientPlatform = (typeof CLIENT_PLATFORMS)[number];
 
 export interface ClientSpec extends UiConfig {
   readonly label: LocalizedText;
@@ -245,5 +246,8 @@ export function defineSystem<const C extends Readonly<Record<string, ClientSpec>
   readonly server: ServerSpec;
   readonly clients: C & (keyof C extends never ? { readonly "✖": "a system needs at least one client" } : unknown);
 }): SystemSpec {
-  return system;
+  // Without a server it is still a system, so that what is missing is reported when it is compiled.
+  const given = system as Partial<SystemSpec> | null;
+  if (given?.server !== undefined && given.clients !== undefined) return system;
+  return { server: { dslVersion: "0.1.0" } as ServerSpec, clients: {}, ...given };
 }

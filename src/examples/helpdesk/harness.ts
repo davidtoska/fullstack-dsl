@@ -99,7 +99,7 @@ export function startApp(binary: string, database: string, address = "127.0.0.1:
     const exited = new Promise<void>((done) => child.once("exit", () => done()));
     const onOutput = (chunk: Buffer): void => {
       output += chunk.toString("utf8");
-      const match = /listening on (http:\/\/\S+)/.exec(output);
+      const match = /listening on (http:\/\/[^\s"]+)/.exec(output);
       if (match?.[1] === undefined || settled) return;
       settled = true;
       ready({
@@ -285,41 +285,102 @@ export function choices(page: Page, field: string): Map<string, string> {
   return out;
 }
 
+/** The attributes of a tag. One without a value is there, and empty. */
+function attributesOf(tag: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [, name = "", value = ""] of tag.matchAll(/([^\s"=<>/]+)(?:="([^"]*)")?/g)) if (!out.has(name)) out.set(name, decodeEntities(value));
+  return out;
+}
+
+/** Whether a year, a month and a day make a day of the calendar. */
+const isDay = (text: string): boolean => {
+  const at = new Date(`${text}T00:00:00Z`);
+  return /^\d{4}-\d\d-\d\d$/.test(text) && !text.startsWith("0000") && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text);
+};
+const CLOCK = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?$/;
+
 /**
- * What submitting a form unchanged would send: the current value of every
- * enabled control of the form that posts to `action`.
+ * The value an input has when its page is opened with this one in the markup.
+ * A browser puts nothing in a control where the markup has something it cannot
+ * show there, and says nothing about it.
+ */
+export function shownValue(type: string, value: string): string {
+  const line = value.replace(/[\r\n]/g, "");
+  switch (type) {
+    case "hidden":
+      return value;
+    case "text":
+    case "search":
+    case "tel":
+    case "password":
+      return line;
+    case "email":
+    case "url":
+      return line.replace(/^[ \t\f]+|[ \t\f]+$/g, "");
+    case "number":
+      return /^-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value)) ? value : "";
+    case "date":
+      return isDay(value) ? value : "";
+    case "time":
+      return CLOCK.test(value) ? value : "";
+    case "datetime-local": {
+      const [, day = "", clock = ""] = /^([^T ]*)[T ](.*)$/.exec(value) ?? [];
+      if (!isDay(day) || !CLOCK.test(clock)) return "";
+      // It is written in the shortest way: no seconds when there are none.
+      return `${day}T${clock.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "").replace(/^(\d\d:\d\d):00$/, "$1")}`;
+    }
+    default:
+      throw new Error(`The harness does not know what a browser does with <input type="${type}">`);
+  }
+}
+
+const CONTROLS = /<(input)\b((?:"[^"]*"|[^">])*)>|<(textarea|select)\b((?:"[^"]*"|[^">])*)>([\s\S]*?)<\/\3>/g;
+
+/**
+ * What a browser sends when the form that posts to `action` is submitted as it
+ * was opened. That is not what the markup says: see `shownValue`. A test that
+ * sent the markup back would not see what a person loses by saving.
  */
 export function formValues(page: Page, action: string = page.path.split("?")[0] ?? page.path): Record<string, string> {
   const values: Record<string, string> = {};
-  for (const form of page.html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)) {
-    if (attribute(form[1] ?? "", "action") !== action) continue;
-    const body = form[2] ?? "";
-    for (const input of body.matchAll(/<input\b([^>]*)>/g)) {
-      const tag = input[1] ?? "";
-      const name = attribute(tag, "name");
-      const type = attribute(tag, "type") ?? "text";
-      if (name === undefined || /\sdisabled\b/.test(tag)) continue;
-      if ((type === "checkbox" || type === "radio") && !/\schecked\b/.test(tag)) continue;
-      values[name] = attribute(tag, "value") ?? "";
+  const html = page.html.replace(/\r\n?/g, "\n"); // as the parser reads line breaks
+  const form = [...html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)].find((m) => attribute(m[1] ?? "", "action") === action);
+  if (form === undefined) return values;
+  const id = attribute(form[1] ?? "", "id");
+  const inside = [form.index, form.index + form[0].length] as const;
+
+  for (const control of html.matchAll(CONTROLS)) {
+    const kind = control[1] ?? control[3];
+    const has = attributesOf(control[2] ?? control[4] ?? "");
+    const content = control[5] ?? "";
+    // A control may stand elsewhere on the page and name its form.
+    const owner = has.get("form");
+    const mine = owner !== undefined ? owner === id : control.index > inside[0] && control.index < inside[1];
+    const name = has.get("name") ?? "";
+    if (!mine || name === "" || has.has("disabled")) continue;
+
+    let value: string | undefined;
+    if (kind === "textarea") {
+      value = decodeEntities(content.replace(/^\n/, "")); // the line break after the tag is not part of the text
+    } else if (kind === "select") {
+      const options = [...content.matchAll(/<option\b((?:"[^"]*"|[^">])*)>([^<]*)/g)].map((m) => ({ has: attributesOf(m[1] ?? ""), text: textOf(m[2] ?? "") }));
+      const chosen = options.findLast((option) => option.has.has("selected")) ?? options.find((option) => !option.has.has("disabled"));
+      if (chosen !== undefined && !chosen.has.has("disabled")) value = chosen.has.get("value") ?? chosen.text;
+    } else {
+      const type = has.get("type") ?? "text";
+      if (type === "submit" || type === "button" || type === "reset") continue; // sent only when pressed
+      if (type === "checkbox" || type === "radio") value = has.has("checked") ? (has.get("value") ?? "on") : undefined;
+      else value = shownValue(type, has.get("value") ?? "");
     }
-    for (const area of body.matchAll(/<textarea\b([^>]*)>([\s\S]*?)<\/textarea>/g)) {
-      const name = attribute(area[1] ?? "", "name");
-      if (name !== undefined && !/\sdisabled\b/.test(area[1] ?? "")) values[name] = decodeEntities(area[2] ?? "");
-    }
-    for (const select of body.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/g)) {
-      const name = attribute(select[1] ?? "", "name");
-      if (name === undefined || /\sdisabled\b/.test(select[1] ?? "")) continue;
-      const options = [...(select[2] ?? "").matchAll(/<option\b([^>]*)>/g)].map((o) => o[1] ?? "");
-      const chosen = options.find((o) => /\sselected\b/.test(o)) ?? options[0];
-      values[name] = attribute(chosen ?? "", "value") ?? "";
-    }
+    // Of several with one name, the application reads the first.
+    if (value !== undefined && !(name in values)) values[name] = value.replace(/\r\n|\r|\n/g, "\r\n");
   }
   return values;
 }
 
 /** Whether a form control is shown but cannot be changed. */
 export function isDisabled(page: Page, field: string): boolean {
-  return new RegExp(`<(?:input|select|textarea)\\b[^>]*\\sname="${field}"[^>]*\\sdisabled\\b`).test(page.html);
+  return [...page.html.matchAll(CONTROLS)].map((m) => attributesOf(m[2] ?? m[4] ?? "")).some((has) => has.get("name") === field && has.has("disabled"));
 }
 
 /** The value of a hidden input. */

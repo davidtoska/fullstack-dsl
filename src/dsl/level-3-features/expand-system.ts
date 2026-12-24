@@ -1,8 +1,9 @@
 import { error, type Diagnostic } from "../../core/diagnostics.ts";
-import { closestMatch } from "../../core/naming.ts";
+import { closestMatch, own } from "../../core/naming.ts";
 import type { AuthoringLayer } from "../../core/origins.ts";
 import { SCREEN_PARTS, type CompactClient, type CompactScreens, type CompactServer, type CompactServerEntity, type CompactSystem } from "../level-2-compact/client.ts";
-import type { CompactEntity } from "../level-2-compact/types.ts";
+import type { CompactEntity, CompactRelated } from "../level-2-compact/types.ts";
+import { holdsVerb } from "../level-2-compact/expand-system.ts";
 import { expandFeatureApp } from "./expand.ts";
 import type { FeatureClient, FeatureSystem } from "./types.ts";
 
@@ -27,7 +28,11 @@ export function expandFeatureSystem(system: FeatureSystem): FeatureSystemExpansi
     entities: Object.fromEntries(Object.entries(entities).map(([name, entity]) => [name, parts<CompactServerEntity>(entity, (part) => !isScreen(part))])),
   };
 
-  const may = (client: FeatureClient, name: string, verb: "read" | "write"): boolean => client.roles.some((role) => role === "admin" || compact.roles[role]?.can?.[name]?.[verb] !== undefined);
+  const may = (client: FeatureClient, name: string, verb: "read" | "write"): boolean => {
+    // A verb the entity does not have at all is a mistake, and the administrator's screens are where it is reported.
+    if (own(own(compact.entities, name)?.access, verb) === undefined) return client.roles.some((role) => own(compact.roles, role)?.admin === true);
+    return holdsVerb(server, client.roles, name, verb);
+  };
   const clients: Record<string, CompactClient> = {};
   for (const [clientName, client] of Object.entries(system.clients)) {
     const screens: Record<string, CompactScreens> = {};
@@ -44,13 +49,21 @@ export function expandFeatureSystem(system: FeatureSystem): FeatureSystemExpansi
         // What none of the client's roles could open or save is left out rather than shown and refused.
         if (!may(client, name, "read")) continue;
         const writes = may(client, name, "write");
-        screens[name] = parts<CompactScreens>(entity, (part) => isScreen(part) && (writes || (part !== "form" && part !== "newLabel")));
+        const { related: lists, ...shown } = parts<CompactScreens>(entity, (part) => isScreen(part) && (writes || (part !== "form" && part !== "newLabel")));
+        // A list that another feature puts on this page is there only where that feature is too, and for those who may read it.
+        const added = system.server.features.filter((other) => client.features.includes(other.name)).flatMap((other) => own(other.adds, name)?.related ?? []);
+        const target = (list: CompactRelated): string => own(own(compact.entities, name)?.relations, list.relation)?.target ?? "";
+        const related = [...(lists ?? []), ...added].filter((list) => own(compact.entities, target(list)) === undefined || may(client, target(list), "read"));
+        screens[name] = { ...shown, ...(related.length > 0 ? { related } : {}) };
         origins.set(`clients.${clientName}.screens.${name}`, `server.features.${featureName}.entities.${name}…`);
       }
     });
-    const listed = Object.keys(screens).filter((name) => screens[name]?.list !== undefined && screens[name]?.menu !== false);
+    const listed = Object.keys(screens).filter((name) => {
+      const shown = own(screens, name);
+      return (shown?.list !== undefined || shown?.screens === "auto") && shown.menu !== false;
+    });
     const [first] = listed;
-    clients[clientName] = { label: client.label, platform: client.platform, roles: client.roles, screens, ...(first !== undefined ? { home: first, menu: listed } : {}) };
+    clients[clientName] = { label: client.label, platform: client.platform, roles: client.roles, screens, ...(first !== undefined ? { home: client.home ?? first, menu: client.menu ?? listed } : {}) };
   }
   return { compact: { server, clients }, layer: { name: "features", origins, diagnostics } };
 }

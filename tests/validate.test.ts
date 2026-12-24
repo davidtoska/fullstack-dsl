@@ -234,6 +234,8 @@ test("creating a record must supply its required fields and only known ones", ()
     "UNKNOWN_FIELD",
   );
   expectDiagnostic(withEffects([{ kind: "setFields", target: "self", values: { createdAt: e.ctx.now } }]), "IMMUTABLE_FIELD_ASSIGNED");
+  const keyed = withEffects([{ kind: "setFields", target: "self", values: { title: e.lit("new") } }]);
+  expectDiagnostic({ ...keyed, entities: { ...keyed.entities, Task: { ...keyed.entities["Task"]!, primaryKey: { kind: "natural", field: "title" } } } }, "IMMUTABLE_FIELD_ASSIGNED");
 });
 
 // ---------------------------------------------------------------------------

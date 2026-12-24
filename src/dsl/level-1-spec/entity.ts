@@ -1,6 +1,6 @@
 import type { Expr } from "../../core/expr.ts";
 import type { LocalizedText } from "../../core/locale.ts";
-import type { FieldMap, InferFieldsShape } from "../../core/types.ts";
+import type { DeleteBehavior, FieldMap, InferFieldsShape } from "../../core/types.ts";
 
 /**
  * Persistence and domain entity definitions.
@@ -21,22 +21,25 @@ export type PrimaryKeyStrategy =
  * Generators materialize these into the target storage schema, audit hooks,
  * concurrency checks, and API metadata envelopes.
  */
-export type EntityTrait =
-  | "timestamps"     // createdAt, createdBy, updatedAt, updatedBy
-  | "versioned"      // monotonic version number for optimistic concurrency (409 conflicts)
-  | "archivable"     // soft-delete / archive lifecycle (archivedAt, archivedBy)
-  | "tenantScoped"   // strict multi-tenant data isolation
-  | "sharedAcrossTenants" // deliberately the same rows for every tenant (reference data such as countries)
-  | "owned"          // ownerId (+ optional team/department scoping)
-  | "auditable"      // structured field-diff audit log on every write
-  | "ordered"        // explicit user-controlled sort position
-  | "commentable"    // supports threaded comments
-  | "attachable"     // supports file attachments
-  | "taggable";      // supports tenant-scoped tags
+export const ENTITY_TRAITS = [
+  "timestamps", // createdAt, createdBy, updatedAt, updatedBy
+  "versioned", // monotonic version number for optimistic concurrency (409 conflicts)
+  "archivable", // soft-delete / archive lifecycle (archivedAt, archivedBy)
+  "tenantScoped", // strict multi-tenant data isolation
+  "sharedAcrossTenants", // deliberately the same rows for every tenant (reference data such as countries)
+  "owned", // ownerId (+ optional team/department scoping)
+  "auditable", // structured field-diff audit log on every write
+  "ordered", // explicit user-controlled sort position
+  "commentable", // supports threaded comments
+  "attachable", // supports file attachments
+  "taggable", // supports tenant-scoped tags
+] as const;
+export type EntityTrait = (typeof ENTITY_TRAITS)[number];
 
-export type RelationCardinality = "belongsTo" | "hasMany" | "hasOne" | "manyToMany";
+export const RELATION_KINDS = ["belongsTo", "hasMany", "hasOne", "manyToMany"] as const;
+export type RelationCardinality = (typeof RELATION_KINDS)[number];
 
-export type DeleteBehavior = "restrict" | "cascade" | "setNull";
+export type { DeleteBehavior } from "../../core/types.ts";
 
 export interface RelationDef {
   readonly kind: RelationCardinality;
@@ -56,8 +59,17 @@ export interface RelationDef {
   readonly targetKey?: string;
   /** Matching relation name on the target entity, if bidirectional. */
   readonly inverse?: string;
+  /**
+   * What happens to the referring rows when the record they point at is
+   * deleted. The same as `onDelete` on the foreign key field, which is the
+   * better place for it: they must agree when both are given.
+   */
   readonly onDelete?: DeleteBehavior;
-  /** Composition implies child lifecycle is owned by parent (e.g., Invoice -> InvoiceLine). */
+  /**
+   * Says that the child is a part of the parent (Invoice -> InvoiceLine). It
+   * describes, and changes nothing by itself: deleting the children together
+   * with the parent takes `onDelete: "cascade"`.
+   */
   readonly ownedByParent?: boolean;
   readonly label?: LocalizedText;
 }

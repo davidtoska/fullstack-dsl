@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { helpdeskCompact } from "../src/examples/helpdesk/compact.ts";
-import { Browser, compileGoApp, findGo, generateGoApp, generateGoSystem, listed, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
+import { Browser, compileGoApp, findGo, generateGoApp, listed, startApp, type RunningApp } from "../src/examples/helpdesk/harness.ts";
 import { loadDemoData, seedDemo, type DemoUser } from "../src/examples/helpdesk/seed.ts";
-import { invoicingApp } from "../src/examples/invoicing/app.ts";
-import { supportSystem } from "../src/examples/support/system.ts";
+import { Client, contractOf, discard, errorsOf, ORIGIN, type Answer, type Json } from "./suites/api-client.ts";
 
 /**
  * The JSON API of generated applications, built and run for real.
@@ -19,108 +18,6 @@ import { supportSystem } from "../src/examples/support/system.ts";
 
 const go = findGo();
 const skip = go === undefined ? "Go is not installed" : false;
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Json = any;
-
-/** What is wrong with a value according to a schema of the document. */
-function mismatches(document: Json, schema: Json, value: Json, at = "$"): string[] {
-  if (schema.$ref !== undefined) return mismatches(document, document.components.schemas[schema.$ref.split("/").pop()], value, at);
-  if (schema.anyOf !== undefined) {
-    const tried = schema.anyOf.map((s: Json) => mismatches(document, s, value, at));
-    return tried.some((found: string[]) => found.length === 0) ? [] : tried[0];
-  }
-  const actual = value === null ? "null" : Array.isArray(value) ? "array" : Number.isInteger(value) ? "integer" : typeof value;
-  const types: string[] = schema.type === undefined ? [] : [schema.type].flat();
-  if (types.length > 0 && !types.includes(actual) && !(actual === "integer" && types.includes("number"))) return [`${at} is ${actual}, not ${types.join(" or ")}`];
-  if (value === null) return [];
-  const out: string[] = [];
-  if (schema.enum !== undefined && !schema.enum.includes(value)) out.push(`${at} is ${JSON.stringify(value)}, not one of ${schema.enum.join(", ")}`);
-  if (schema.format === "date-time" && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(value)) out.push(`${at} is no date-time: ${value}`);
-  if (schema.format === "date" && !/^\d{4}-\d\d-\d\d$/.test(value)) out.push(`${at} is no date: ${value}`);
-  if (schema.format === "uuid" && !/^[0-9a-f-]{36}$/.test(value)) out.push(`${at} is no uuid: ${value}`);
-  if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) out.push(`${at} does not match ${schema.pattern}: ${value}`);
-  if (actual === "array" && schema.items !== undefined) value.forEach((item: Json, i: number) => out.push(...mismatches(document, schema.items, item, `${at}[${i}]`)));
-  if (actual === "object" && schema.properties !== undefined) {
-    for (const name of schema.required ?? []) if (!(name in value)) out.push(`${at}.${name} is missing`);
-    for (const [name, item] of Object.entries(value)) {
-      if (schema.properties[name] === undefined) out.push(`${at}.${name} is not in the contract`);
-      else out.push(...mismatches(document, schema.properties[name], item, `${at}.${name}`));
-    }
-  }
-  return out;
-}
-
-interface Answer {
-  readonly status: number;
-  readonly body: Json;
-  readonly headers: Headers;
-}
-
-/** A program that uses the API, and checks every answer against the contract. */
-class Client {
-  cookie = "";
-  readonly origin: string;
-  readonly document: Json;
-  constructor(origin: string, document: Json) {
-    this.origin = origin;
-    this.document = document;
-  }
-
-  /** The documented operation for a request, the most literal path first. */
-  private operation(method: string, path: string): Json {
-    const parts = path.split("/");
-    const literal = (template: string): number => template.split("/").filter((s) => !s.startsWith("{")).length;
-    const found = Object.keys(this.document.paths)
-      .filter((t) => t.split("/").length === parts.length && t.split("/").every((s, i) => s.startsWith("{") || s === parts[i]))
-      .sort((a, b) => literal(b) - literal(a))
-      .find((t) => this.document.paths[t][method.toLowerCase()] !== undefined);
-    return found === undefined ? undefined : this.document.paths[found][method.toLowerCase()];
-  }
-
-  async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
-    const response = await fetch(new URL(path, this.origin), {
-      method,
-      redirect: "manual",
-      headers: { ...(this.cookie !== "" ? { cookie: this.cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
-      ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
-    });
-    for (const line of response.headers.getSetCookie()) this.cookie = line.split(";")[0] ?? "";
-    const text = await response.text();
-    const type = response.headers.get("content-type") ?? "";
-    const parsed = type.includes("json") ? JSON.parse(text) : text;
-
-    const operation = this.operation(method, path.split("?")[0] ?? path);
-    if (operation !== undefined) {
-      const documented = operation.responses[String(response.status)] ?? operation.responses["default"];
-      const undocumented = operation.responses[String(response.status)] === undefined && ![400, 413, 415].includes(response.status) && parsed?.code !== "cross_origin";
-      assert.ok(!undocumented, `${method} ${path} answered ${response.status}, which the contract does not mention: ${text}`);
-      const media = documented.content?.[type.split(";")[0] ?? ""];
-      if (documented.content === undefined) assert.equal(text, "");
-      else assert.ok(media, `${method} ${path} answered with ${type}`);
-      if (type.includes("json")) assert.deepEqual(mismatches(this.document, media.schema, parsed), [], `${method} ${path}`);
-    }
-    return { status: response.status, body: parsed, headers: response.headers };
-  }
-
-  get = (path: string): Promise<Answer> => this.call("GET", path);
-  post = (path: string, body?: unknown): Promise<Answer> => this.call("POST", path, body);
-  put = (path: string, body: unknown, headers?: Record<string, string>): Promise<Answer> => this.call("PUT", path, body, headers);
-  delete = (path: string): Promise<Answer> => this.call("DELETE", path);
-
-  async signIn(email: string, password: string): Promise<this> {
-    const { status, body } = await this.post("/api/session", { email, password });
-    assert.equal(status, 200, JSON.stringify(body));
-    return this;
-  }
-}
-
-const contractOf = (dir: string): Json => JSON.parse(readFileSync(join(dir, "openapi.json"), "utf8"));
-const errorsOf = (answer: Answer): [string, string][] => (answer.body.errors ?? []).map((e: Json) => [e.field, e.code]);
-const discard = (dir: string): void => {
-  if (dir !== "") rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-};
-const ORIGIN = "http://localhost:5173";
 
 describe("the JSON API of the helpdesk", { skip }, () => {
   let dir = "";
@@ -379,101 +276,5 @@ describe("the JSON API of the helpdesk", { skip }, () => {
     assert.deepEqual([lost.status, lost.body.code, lost.headers.get("content-type")], [404, "not_found", "application/problem+json"]);
     const wrong = await sara.delete("/api/tickets");
     assert.deepEqual([wrong.status, wrong.headers.get("allow")], [405, "GET, POST"]);
-  });
-});
-
-describe("the JSON API of a system", { skip }, () => {
-  test("one API stands behind both clients, with the server's rules", async () => {
-    assert.ok(go);
-    const dir = mkdtempSync(join(tmpdir(), "fullstack-dsl-api-system-"));
-    let app: RunningApp | undefined;
-    try {
-      const generated = generateGoSystem(supportSystem, dir);
-      app = await startApp(compileGoApp(go, generated.dir), join(dir, "app.db"));
-      const password = "a long enough password";
-      const tab = new Browser(app.origin);
-      await tab.post("/desk/signup", { workspace: "W", name: "Admin", email: "admin@s.example", password });
-      for (const [name, role] of [["Agent", "agent"], ["Kari", "customer"], ["Ola", "customer"]]) await tab.post("/desk/settings/members", { name, email: `${name}@s.example`, password, role });
-      const signIn = (name: string): Promise<Client> => new Client(app?.origin ?? "", contractOf(generated.dir)).signIn(`${name}@s.example`, password);
-      const [agent, kari, ola] = [await signIn("agent"), await signIn("kari"), await signIn("ola")];
-
-      const ticket = (await kari.post("/api/tickets", { subject: "From an app" })).body;
-      assert.deepEqual(listed(await tab.get("/desk/tickets")), ["From an app"]);
-      assert.equal((await ola.get(`/api/tickets/${ticket.id}`)).status, 404);
-      assert.equal((await kari.post(`/api/tickets/${ticket.id}/transitions/resolve`, { resolution: "Mine" })).status, 403);
-      assert.equal((await kari.get("/api/teams")).status, 403);
-
-      // Kari cannot pick a team, but sending back the one the desk chose is no attempt to.
-      for (const name of ["One", "Two"]) await tab.post("/desk/teams/new", { name });
-      const admin = await signIn("admin");
-      const [first, second] = (await admin.get("/api/teams?sort=name")).body.items;
-      const assigned = (await agent.put(`/api/tickets/${ticket.id}`, { ...ticket, teamId: first.id })).body;
-      assert.equal(assigned.teamId, first.id);
-      const sent = await kari.put(`/api/tickets/${ticket.id}`, { ...(await kari.get(`/api/tickets/${ticket.id}`)).body, description: "More" });
-      assert.deepEqual([sent.status, sent.body.teamId], [200, first.id]);
-      assert.deepEqual(errorsOf(await kari.put(`/api/tickets/${ticket.id}`, { ...sent.body, teamId: second.id })), [["teamId", "field_forbidden"]]);
-
-      // Nor can she jump the queue, or read what the desk says about it.
-      assert.deepEqual(errorsOf(await kari.put(`/api/tickets/${ticket.id}`, { ...sent.body, priority: "urgent" })), [["priority", "field_forbidden"]]);
-      assert.deepEqual(errorsOf(await kari.post("/api/tickets", { subject: "Now!", priority: "urgent" })), [["priority", "field_forbidden"]]);
-      const noted = await agent.put(`/api/tickets/${ticket.id}`, { ...sent.body, priority: "urgent", internalNote: "Calls every day" });
-      assert.deepEqual([noted.status, noted.body.internalNote], [200, "Calls every day"]);
-      const read = (await kari.get(`/api/tickets/${ticket.id}`)).body;
-      assert.deepEqual([read.priority, "internalNote" in read], ["urgent", false]);
-
-      assert.equal((await agent.post(`/api/tickets/${ticket.id}/transitions/resolve`, { resolution: "Done" })).body.status, "resolved");
-      assert.equal((await kari.post(`/api/tickets/${ticket.id}/transitions/reopen`)).body.status, "open");
-      assert.ok(!app.log().includes("panic"), app.log());
-    } finally {
-      await app?.stop();
-      discard(dir);
-    }
-  });
-});
-
-describe("the JSON API of a larger application", { skip }, () => {
-  test("what the target cannot do is out of the contract and answers 501; the rest works", async () => {
-    assert.ok(go);
-    const dir = mkdtempSync(join(tmpdir(), "fullstack-dsl-api-invoicing-"));
-    let app: RunningApp | undefined;
-    try {
-      const customerEntity = invoicingApp.entities["Customer"];
-      const address = customerEntity?.fields["billingAddress"];
-      assert.ok(customerEntity !== undefined && address !== undefined);
-      // An address is a struct, which the target does not carry; demanded, it would keep every customer out.
-      const entities = { ...invoicingApp.entities, Customer: { ...customerEntity, fields: { ...customerEntity.fields, billingAddress: { ...address, required: false } } } };
-      const shared = { ...invoicingApp, entities, security: { ...invoicingApp.security, tenancy: { ...invoicingApp.security.tenancy, mode: "sharedSchema" as const } } };
-      const generated = generateGoApp(shared, dir);
-      const document = contractOf(generated.dir);
-      app = await startApp(compileGoApp(go, generated.dir), join(dir, "app.db"));
-      const password = "a-long-enough-password-1A!";
-      await new Browser(app.origin).post("/signup", { workspace: "Acme", name: "Ada", email: "ada@acme.example", password });
-      const ada = await new Client(app.origin, document).signIn("ada@acme.example", password);
-
-      assert.ok(generated.diagnostics.some((d) => d.code === "GO_API_NOT_SERVED" && d.path === "operations.recordPayment"));
-      for (const [method, path] of [["POST", "/api/payments"], ["GET", "/api/dashboard/stats"], ["POST", "/webhooks/payments"]] as const) {
-        assert.equal(document.paths[path], undefined, path);
-        const answer = await ada.call(method, path);
-        assert.deepEqual([answer.status, answer.body.code], [501, "not_implemented"], path);
-      }
-
-      const customer = await ada.post("/api/customers", { name: "=SUM(A1)", orgNumber: "923609016", email: "c@acme.example", creditLimit: { amountMinor: 500000, currency: "NOK" } });
-      assert.equal(customer.status, 201, JSON.stringify(customer.body));
-      const invoice = await ada.post("/api/invoices", { customerId: customer.body.id, issueDate: "2026-12-01", dueDate: "2026-12-31" });
-      assert.equal(invoice.status, 201, JSON.stringify(invoice.body));
-      assert.equal(invoice.body.customer.id, customer.body.id);
-      assert.deepEqual(invoice.body.lines, []);
-      const issue = await ada.post(`/api/invoices/${invoice.body.id}/transitions/issue`);
-      assert.deepEqual([issue.status, issue.body.code], [409, "guard_failed"]);
-
-      const csv = await ada.get("/api/customers/export.csv");
-      const [header = "", row = ""] = String(csv.body).split("\n");
-      assert.ok(header.includes("creditLimit.amountMinor,creditLimit.currency"), header);
-      assert.ok(row.includes("'=SUM(A1)") && row.includes("500000,NOK"), row);
-      assert.ok(!app.log().includes("panic"), app.log());
-    } finally {
-      await app?.stop();
-      discard(dir);
-    }
   });
 });

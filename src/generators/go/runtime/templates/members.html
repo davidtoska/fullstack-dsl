@@ -4,6 +4,7 @@
     <h1>{{t "members.title"}}</h1>
     <p class="muted">{{.Actor.TenantName}}{{if .Plan}} · {{.Plan}}{{end}}{{if .Limit}} · {{t "members.seats" .Count .Limit}}{{end}}</p>
   </div>
+  <div class="actions"><a class="btn" href="{{.Base}}/settings/security">{{t "security.title"}}</a></div>
 </header>
 
 <div class="table-wrap">
@@ -22,7 +23,7 @@
     <td><select form="m-{{.ID}}" name="role" aria-label="{{t "members.role"}}">{{range .Roles}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>
     {{if $.HasTeams}}<td><select form="m-{{.ID}}" name="team" aria-label="{{t "members.team"}}">{{range .Teams}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>{{end}}
     <td><label class="check"><input form="m-{{.ID}}" type="checkbox" name="disabled" value="1"{{if .Disabled}} checked{{end}}> <span>{{t "members.blocked"}}</span></label></td>
-    <td class="end"><form id="m-{{.ID}}" method="post" action="{{.Post}}"><button class="btn">{{t "form.save"}}</button></form></td>
+    <td class="end"><div class="row-actions"><form id="m-{{.ID}}" method="post" action="{{.Post}}"><button class="btn">{{t "form.save"}}</button></form><a class="btn" href="{{.Post}}/password">{{t "password.reset"}}</a></div></td>
     {{end}}
   </tr>
   {{end}}
@@ -44,6 +45,7 @@
       {{if .HasTeams}}<div class="half">{{template "field" .F.team}}</div>{{end}}
       <div class="half">{{template "field" .F.password}}</div>
     </div>
+    {{template "field" .F.mustChange}}
     <div class="buttons"><button class="btn primary">{{t "members.add"}}</button></div>
   </form>
   {{end}}
